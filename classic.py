@@ -29,6 +29,19 @@ def vowel(k):
     return '-'
 
 def index(path):
+    from cache04 import Store,fingerprint,signature,revision
+    import json
+    cache=Store()
+    try:
+        key=signature(['index',revision(),fingerprint(path)])
+        raw=cache.get(key)
+        if raw:return json.loads(raw)
+        rows=read_index(path)
+        cache.put(key,json.dumps(rows,ensure_ascii=False).encode())
+        return rows
+    finally:cache.close()
+
+def read_index(path):
     rows={}
     with zipfile.ZipFile(path) as z:
         names={i.filename.replace(chr(92),'/'):i for i in z.infolist()}

@@ -8,6 +8,11 @@ import tempfile
 import shutil
 from craft import arrange, fit_words, lookup, assess
 
+if __name__=='__main__' and len(sys.argv)==3 and sys.argv[1]=='guide' and not sys.argv[2].startswith('-'):
+    print(json.dumps(lookup(sys.argv[2]),ensure_ascii=False))
+    sys.exit(0)
+
+from cache04 import NoteCache
 import mido
 import numpy as np
 import parselmouth as pm
@@ -95,7 +100,18 @@ def inspect_audio(x):
         return round(float(20*np.log10(max(1e-10,float(y)))),2)
     hop=SR//10
     r=np.sqrt(np.add.reduceat(mono.astype(float)**2,np.arange(0,len(x),hop))/np.minimum(hop,len(x)-np.arange(0,len(x),hop)))
-    f,p=signal.welch(mono,fs=SR,nperseg=min(len(x),4096))
+    # Each 4096-sample Hann window belongs to one group. Adjacent groups
+    # share the 2048 samples required by Welch's default 50% overlap.
+    if len(mono)<4096:
+        f,p=signal.welch(mono,fs=SR,nperseg=len(mono))
+    else:
+        windows=len(mono)//2048-1
+        total=np.zeros(2049,dtype=np.float64)
+        for first in range(0,windows,96):
+            n=min(96,windows-first)
+            f,p=signal.welch(mono[first*2048:(first+n+1)*2048],fs=SR,nperseg=4096)
+            total+=p.astype(float)*n
+        p=total/windows
     top=np.flatnonzero(r>max(.00001,r.max()*.04))
     tempo=None
     if len(x)>=SR*5 and len(top):
@@ -119,7 +135,12 @@ def sec(t):
     return round(SR*t)
 
 
-def render(cfg,folder):
+def render(cfg,folder,*,dry=False):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        return _render(cfg,folder,stack,dry)
+
+def _render(cfg,folder,stack,dry):
     lead=cfg["lead"]
     bpm=float(cfg["bpm"])
     if not lead or not 10<=bpm<=600:
@@ -134,15 +155,16 @@ def render(cfg,folder):
         raise ValueError("主旋律需要按时间排列，音符不能重叠")
     if not all(abs(row[-1])<=1 for row in parts):
         raise ValueError("声像应在 -1 到 1")
-    backing=decode(cfg['backing'],2) if cfg.get("backing") else None
+    backing=decode(cfg['backing'],2) if cfg.get("backing") and not dry else None
     end=max([t+d for t,n,d,v in lead]+[t+d for _,t,n,d,v,p in parts])
     length=max(sec(end+.65),len(backing) if backing is not None else 0)
     if length>sec(601):
         raise ValueError("请先截取十分钟以内的片段")
-    bg=np.zeros((length,2),np.float32)
+    bg=None if dry else np.zeros((length,2),np.float32)
     if backing is not None:
         bg[:len(backing)]=backing
-    for j,(inst,t,n,d,v,pan) in enumerate(parts):
+        del backing
+    for j,(inst,t,n,d,v,pan) in enumerate([] if dry else parts):
         q=tone(inst,n,d,j)
         bg[sec(t):sec(t)+len(q)]+=q[:,None]*v*np.sqrt([1-pan,1+pan])
     if cfg.get('classic_zip'):
@@ -152,8 +174,14 @@ def render(cfg,folder):
         bank=Bank(cfg,cfg.get('root','.')) if cfg.get('units') else None
     if bank and len(cfg.get('lyrics',[]))!=len(lead):
         raise ValueError("每个主音符都需要对应一个采样键")
+    if bank:
+        for method in ('audio','marks','clip'):
+            fn=getattr(bank,method,None)
+            if hasattr(fn,'cache_clear'):stack.callback(fn.cache_clear)
+        cache=NoteCache(bank,cfg)
+        stack.callback(cache.close)
     scores=[]; risks=[]; measurement=[]
-    voice=np.zeros_like(bg)
+    voice=np.zeros((length,2),np.float32)
     for i,(s,n,d,v) in enumerate(lead):
         key=cfg['lyrics'][i] if bank else cfg['timbre']
         opt=cfg.get("expression",{}).get(str(i),{})
@@ -171,7 +199,7 @@ def render(cfg,folder):
             if cfg.get('classic_zip') and i and s-lead[i-1][0]-lead[i-1][2]<=.09:
                 previous=scores[-1]
                 event['previous_note']=(previous.get('turns') or [[0,previous['note']]])[-1][1]
-            q,h=bank.sing(event)
+            q,h=cache.sing(event)
             if cfg.get('classic_zip') and i:
                 prev=lead[i-1]
                 gap=s-prev[0]-prev[2]
@@ -217,11 +245,24 @@ def render(cfg,folder):
         voice[start:start+len(q)]+=q[:,None]*event['gain']
         scores.append(event)
     voice*=min(1.,.92/max(1e-9,abs(voice).max()))
-    bg*=min(1.,.95/max(1e-9,abs(bg).max()))
+    if not dry:bg*=min(1.,.95/max(1e-9,abs(bg).max()))
     room=float(cfg.get('room',.12))
     if not 0<=room<=.6:raise ValueError('room 应在 0 到 0.6')
-    wet=voice.copy()
-    for ch in (0,1):
+    write_wave(folder/'lead.wav',voice)
+    count=make_midi(scores,['lead'],mido.bpm2tempo(bpm),folder/'lead.mid')
+    stats=dict(hits=cache.hits,misses=cache.misses,enabled=cache.db is not None) if bank else {}
+    def measure(x):
+        if bank:return cache.measure(x,inspect_audio)
+        return inspect_audio(x)
+    if dry:
+        report=dict(mode='dry_measured_only',bpm=bpm,notes=count,lead=measure(voice),
+                    review=risks,syllables=measurement,cache=stats)
+        dump(folder/'qc.json',report)
+        dump(folder/'score.json',cfg)
+        return report
+    write_wave(folder/'backing.wav',bg)
+    wet=voice.copy() if room else voice
+    for ch in ((0,1) if room else ()):
         rng=np.random.default_rng(1024+ch)
         ir=rng.normal(size=sec(.55))*np.exp(-np.arange(sec(.55))/sec(.108))
         ir[:sec(.021)]=0
@@ -229,35 +270,41 @@ def render(cfg,folder):
         wet[:,ch]+=room*signal.oaconvolve(voice[:,ch],ir.astype('f'))[:length]
         lag=sec(60/bpm*.75)
         wet[lag:,ch]+=room*.55*voice[:-lag,ch]
-    mix=wet*10**(cfg['lead_db']/20)+bg*10**(cfg['backing_db']/20)
-    mix=np.tanh(mix*1.42)
-    if abs(mix).max()<1e-6:raise ValueError('输出为静音')
-    mix*=min(1.,.865/abs(mix).max())
-    write_wave(folder/'lead.wav',voice)
-    write_wave(folder/'backing.wav',bg)
+    mix=np.empty_like(wet)
+    for pos in range(0,length,131072):
+        sl=slice(pos,pos+131072)
+        block=wet[sl]*10**(cfg['lead_db']/20)+bg[sl]*10**(cfg['backing_db']/20)
+        mix[sl]=np.tanh(block*1.42)
+    del wet,bg
+    peak=max(abs(mix.min()),abs(mix.max()))
+    if peak<1e-6:raise ValueError('输出为静音')
+    mix*=min(1.,.865/peak)
     write_wave(folder/'mix.wav',mix)
+    lead_info=measure(voice)
+    del voice
+    mix_info=measure(mix)
+    del mix
     mp3=folder/'mix.mp3'
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-nostdin','-v','error','-n','-i',str(folder/'mix.wav'),
                     '-c:a','libmp3lame','-b:a','256k',str(mp3)],check=True)
     decoded=decode(mp3,2)
-    if abs(len(decoded)-len(mix))>1:raise ValueError('编码后时长不符')
+    if abs(len(decoded)-length)>1:raise ValueError('编码后时长不符')
     if np.max(abs(decoded))>=1:risks.append([0,'mp3_peak_overload'])
-    count=make_midi(scores,['lead'],mido.bpm2tempo(bpm),folder/'lead.mid')
-    report=dict(mode='measured_only',bpm=bpm,notes=count,lead=inspect_audio(voice),
-                mix=inspect_audio(mix),encoded=inspect_audio(decoded),review=risks,syllables=measurement)
+    report=dict(mode='measured_only',bpm=bpm,notes=count,lead=lead_info,
+                mix=mix_info,cache=stats,encoded=measure(decoded),review=risks,syllables=measurement)
     report['assessment']=assess(cfg,report)
     dump(folder/'qc.json',report)
     dump(folder/'score.json',cfg)
     return report
 
 
-def run(cfg,out):
+def run(cfg,out,*,dry=False):
     out=Path(out).resolve()
     if out.exists():raise FileExistsError('请为新版本指定一个尚不存在的目录')
     out.parent.mkdir(exist_ok=True,parents=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         folder=Path(tmp)/'bounce';folder.mkdir()
-        report=render(cfg,folder)
+        report=render(cfg,folder,dry=dry)
         folder.rename(out)
     return report
 
@@ -272,6 +319,10 @@ def main():
     create.add_argument('--backing',type=Path)
     create.add_argument('--words',type=Path)
     commands.add_parser('guide').add_argument('request')
+    batch=commands.add_parser('batch')
+    batch.add_argument('scores',type=Path,nargs='+')
+    batch.add_argument('--out',type=Path,required=True)
+    batch.add_argument('--dry-only',action='store_true')
     agent=commands.add_parser('sing')
     agent.add_argument('request',type=Path)
     agent.add_argument('--out',type=Path,required=True)
@@ -293,6 +344,8 @@ def main():
     check=commands.add_parser('analyze')
     check.add_argument('audio',type=Path)
     commands.add_parser('doctor')
+    for cmd in (agent,create,rendercmd,revise):
+        cmd.add_argument('--dry-only',action='store_true')
     args=parser.parse_args()
     if args.cmd=='guide':
         print(json.dumps(lookup(args.request),ensure_ascii=False))
@@ -313,10 +366,26 @@ def main():
         if args.out.exists():raise FileExistsError(args.out)
         events=[dict(s=t,note=n,ms=round(d*1000),key='',role='lead') for t,n,d,v in lead]
         print(json.dumps(dict(notes=make_midi(events,['lead'],500000,args.out),tempo='reference_only')))
+    elif args.cmd=='batch':
+        out=args.out.resolve()
+        if out.exists():raise FileExistsError('批次目录已存在')
+        out.parent.mkdir(exist_ok=True,parents=True)
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            root=Path(tmp)/'batch'
+            root.mkdir()
+            reports=[]
+            for i,score in enumerate(args.scores):
+                label=f'{i+1:03d}'
+                report=run(read_json(score),root/label,dry=args.dry_only)
+                reports.append(dict(folder=label,score=score.name,notes=report['notes'],
+                                    cache=report['cache'],flags=len(report['review'])))
+            dump(root/'batch.json',reports)
+            root.rename(out)
+        print(json.dumps(reports,ensure_ascii=False))
     elif args.cmd=='sing':
         from singing import build
         cfg=build(read_json(args.request))
-        res=run(cfg,args.out)
+        res=run(cfg,args.out,dry=args.dry_only)
         print(json.dumps(dict(folder=str(args.out),notes=res['notes'],flags=res['review'],engine=cfg['engine']),ensure_ascii=False))
     else:
         cfg=plan(args.idea,args.midi,args.sample,args.backing) if args.cmd=='create' else read_json(args.score)
@@ -337,8 +406,8 @@ def main():
             cfg.setdefault('history',[]).append(dict(parent=args.score.resolve().parent.name,
                 feedback=args.feedback,fields=sorted(patch),verified_locks=args.lock))
             cfg.update(patch)
-        res=run(cfg,args.out)
-        print(json.dumps(dict(folder=str(args.out),mix=res['mix'],flags=len(res['review'])),ensure_ascii=False))
+        res=run(cfg,args.out,dry=args.dry_only)
+        print(json.dumps(dict(folder=str(args.out),flags=len(res['review']),**({'lead':res['lead']} if args.dry_only else {'mix':res['mix']})),ensure_ascii=False))
 
 
 if __name__=='__main__':

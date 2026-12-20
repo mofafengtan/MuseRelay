@@ -30,9 +30,13 @@ def write_wave(path, y):
         raise ValueError(f"Invalid levels: {path}")
     cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-n", "-f", "f32le",
            "-ar", str(SR), "-ac", "2", "-i", "-", "-c:a", "pcm_s24le", str(path)]
-    subprocess.run(cmd, input=y.astype("<f4").tobytes(), check=True)
+    with subprocess.Popen(cmd,stdin=subprocess.PIPE) as proc:
+        with proc.stdin as stream:
+            for at in range(0,len(y),65536):
+                stream.write(memoryview(np.ascontiguousarray(y[at:at+65536],dtype="<f4")).cast("B"))
+        if proc.wait():raise subprocess.CalledProcessError(proc.returncode,cmd)
     rate, z = wavfile.read(path)
-    if rate != SR or z.shape != y.shape or np.max(abs(z/2**31 - y)) > 1e-6:
+    if rate != SR or z.shape != y.shape or any(np.max(abs(z[i:i+65536]/2**31-y[i:i+65536]))>1e-6 for i in range(0,len(z),65536)):
         raise ValueError(f"PCM readback failed: {path}")
 
 
