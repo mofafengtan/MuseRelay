@@ -5,6 +5,7 @@ from project import load,read_json,dump,revise
 
 # positional arguments, required options, optional options
 COMMANDS={
+    'extract': ('音频分离、识别、对齐与扒谱流水线',('request',),('out',),()),
     'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
     'guide': ('查询本地音乐规则',('request',),(),()),
     'doctor': ('检查音频运行环境',(),(),()),
@@ -52,6 +53,9 @@ def call(name,arguments):
     """Dispatch JSON-compatible arguments without shell execution."""
     validate(name,arguments)
     a=arguments
+    if name=='extract':
+        from extraction import extract
+        return extract(read_json(a['request']),Path(a['out']))
     if name=='voice-build':
         from voicebank import export
         return export(a['source'],a['out'],a.get('reference'))

@@ -73,3 +73,28 @@ def make_midi(events, roles, tempo, dst):
     if any(list(a) != list(b) for a,b in zip(mid.tracks,check.tracks)) or len(check.tracks) != len(mid.tracks):
         raise ValueError("MIDI round trip failed")
     return sum(m.type=="note_on" for track in check.tracks for m in track)
+
+
+def write_silence(path,template,length):
+    # Reuse the verified lead's PCM container, never its samples. Only a
+    # final data chunk of the exact expected size is eligible.
+    size=length*6
+    with template.open('rb') as src:
+        header=src.read(12)
+        if header[:4]!=b'RIFF' or header[8:]!=b'WAVE':return False
+        while src.tell()<65536:
+            tag=src.read(4)
+            count=int.from_bytes(src.read(4),'little')
+            if len(tag)!=4:return False
+            if tag==b'data':
+                if count!=size or src.tell()+size!=template.stat().st_size:return False
+                offset=src.tell()
+                src.seek(0)
+                with path.open('xb') as dest:
+                    dest.write(src.read(offset))
+                    dest.truncate(offset+size)
+                rate,z=wavfile.read(path)
+                if rate!=SR or z.shape!=(length,2) or z.any():raise ValueError('静音轨校验失败')
+                return True
+            src.seek(count+(count&1),1)
+    return False

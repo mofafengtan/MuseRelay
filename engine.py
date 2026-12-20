@@ -217,7 +217,9 @@ def _render(cfg,folder,stack,dry):
         dump(folder/'qc.json',report)
         dump(folder/'score.json',cfg)
         return report
-    write_wave(folder/'backing.wav',bg)
+    from audio_io import write_silence
+    if parts or cfg.get('backing') or not write_silence(folder/'backing.wav',folder/'lead.wav',length):
+        write_wave(folder/'backing.wav',bg)
     wet=voice.copy() if room else voice
     for ch in ((0,1) if room else ()):
         rng=np.random.default_rng(1024+ch)

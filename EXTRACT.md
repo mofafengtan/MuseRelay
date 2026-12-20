@@ -1,0 +1,24 @@
+# MuseRelay 0.7 本地音频导入
+
+Agent 先找用户已有的干声、分轨、歌词和谱面。已有可靠人声就用 solo，普通语音切字用 speech，只有混音才用 mix。分析完成后按可用证据比较候选。保留原词和原始文件。严禁把识别猜测覆盖用户歌词。核心制作与旧版 transcribe 无需下载新模型。
+
+## 环境
+
+仅按需要在隔离环境安装 requirements-analysis.txt。模型在 MUSERELAY_MODELS 指定的目录，默认 Windows 为本地应用数据下的 MuseRelay/models/v07。调用 python setup_models.py separation speech 可分别下载或校验两个后端，使用 SHA-256 校验，不上传素材。首次下载需要网络和临时磁盘空间。模型权重不随版本库分发，使用者应核对各自许可。
+
+- [UVR 模型发布](https://github.com/TRvlvr/model_repo/releases/tag/all_public_uvr_models) 的 Kim_Vocal_2.onnx，采用 [MDX 配置](https://github.com/TRvlvr/application_data/blob/main/mdx_model_data/model_data_new.json) 的 7680 点窗、3072 频带与 1.009 补偿，立体声分块重叠。输出浮点 WAV 保留余量，分离伴奏为原混音减去估计人声。
+- [sherpa-onnx Zipformer 中文 CTC](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-ctc/icefall/zipformer.html) 的 2025-07-03 int8 模型。用 kaldi-native-fbank 提取 80 维特征，按 [icefall 字节编码](https://github.com/k2-fsa/icefall/blob/master/icefall/byte_utils.py) 和 SentencePiece 处理词表。ONNX Runtime CPU 推理。中文普通话为主，日语歌声、拟声词和多人合唱可靠性较低。
+- [OpenVPI GAME](https://github.com/openvpi/GAME) 可选。将本机已安装的 GAME-1.0.3-small-onnx 文件夹作为模型根目录下的 game，或在根目录 paths.json 指定 {"game":"D:/models/GAME-1.0.3-small-onnx"}。读取 config.json、encoder、segmenter、bd2dur 和 estimator 的 ONNX 文件。仅用可信本地模型。默认单旋律分析会在缺少 GAME 时退回 Praat。不会启动桌面程序。
+- 新模块按需加载。遇到低内存或长音频，按自然乐句分段后恢复原始偏移，不要同时启动多个模型分析进程。最长单次 600 秒。为控制工作集，连续大任务优先用一次性 CLI。
+
+## 使用
+
+    python studio.py extract 请求.json --out 新目录
+
+最小混音请求为 {"audio":"D:/song.wav","mode":"mix"}。Agent 可提供 lyrics 字符串或按字分好的数组。mode 为 mix、solo 或 speech。recognize 默认 true，设为 false 可跳过中文模型。melody 为 auto、praat、game 或 off。GAME 的 language 为 zh、ja、en 或 yue，只影响音符分段。只需分离时使用 {"audio":"D:/song.wav","mode":"mix","recognize":false,"melody":"off"}。只有语音时使用 {"audio":"D:/voice.wav","mode":"speech","lyrics":"楼上的下来搞核酸"}。轻量单旋律路径用 solo、recognize false 和 melody praat。
+
+- mix 导出 vocals.wav 和 backing.wav。分离有漏字、残留和误分可能。sum_error 只验证相加还原。检查交叠与尾音，必要时保留原唱参考。
+- alignment.json 存储自由识别文本、对齐目标和单字 CTC 路径锚点。约 40 ms 时间粒度，不是完整音素切点。min_token_p 是该字各子词路径峰值的最小值，低于 0.1 标为弱证据，未经置信度标定。weak_ctc、asr_empty、asr_partial 等必须复核。优先按原词和干声修正，不能把弱锚点直接写成声库切点。
+- candidates.json 记录可用的单声部候选，auto 用 Praat 基频帧一致性选择，存在偏向 Praat 的可能。检查音符密度、漏掉的重复音、八度和休止，必要时比较 GAME 结果。120 BPM 仅是 MIDI 秒数时间轴的标尺。
+- 按字序单调分配。强锚点参与代价计算，弱锚点过半时改按旋律和间隔分配。空歌词音符表示延续，split_notes 表示曾拆音，sparse_lyrics 提醒歌词可能太少。无法放下所有字时保留无词谱面及风险信息。检查 analysis.json 中 assigned 与原词数，不要把回退当作准确对齐。
+- 输出 lead.mid 和可编辑的 format 1 score.json，默认使用钟声音色。Agent 需要唱声时，把核准的旋律交给 sing 并指定音源和原词。已有分离结果的再次分析用 solo 指向 vocals.wav。analysis.json 记录选择、证据和风险，原谱修改另存版本。
