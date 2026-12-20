@@ -1,0 +1,277 @@
+"""MuseRelay: host-agent controlled music sketches, revision and local checks."""
+from pathlib import Path
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+import shutil
+
+import mido
+import numpy as np
+import parselmouth as pm
+from scipy import signal
+from scipy.io import wavfile
+
+from voice import Bank, decode, SR, frames, imageio_ffmpeg
+from composer import sketch, tone, from_midi
+from audio_io import write_wave, make_midi, onset_error, read_json
+
+
+def dump(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False), "utf8")
+
+
+def unit(path):
+    """Locate the longest stable voiced run in a short, isolated recording."""
+    x=decode(path)
+    if not .085 <= len(x)/SR <= 8:
+        raise ValueError(f"{path.name} 需要 0.085 到 8 秒的单个发音")
+    p=pm.Sound(x,SR).to_pitch(.005,80,pitch_ceiling=1100)
+    f=p.selected_array["frequency"]
+    t=p.xs()
+    ix=np.flatnonzero(f>0)
+    if not len(ix):
+        raise ValueError(f"{path.name} 没找到稳定的元音，请换一条清晰单音")
+    runs=np.split(ix, np.where((np.diff(ix)>1)|(abs(np.diff(np.log2(f[ix])))>.14))[0]+1)
+    best=max(runs,key=len)
+    a,b=t[best[0]],t[best[-1]]
+    hz=float(np.median(f[best]))
+    if (b-a)*hz<6 or b-a<.035:
+        raise ValueError(f"{path.name} 元音太短或音高不稳定")
+    return {"file":path.name,"vowel_ms":[round(a*1000),round(b*1000)],
+            "head_ms":min(35,round(a*1000)-4),"hz":round(hz,2)}
+
+
+def plan(idea, midi=None, samples=(), backing=None):
+    if midi:
+        bpm,notes=from_midi(midi)
+        cfg=dict(bpm=bpm,lead=notes,arrangement=[],timbre='bell')
+    else:
+        cfg=sketch(idea)
+    cfg.update(format=1,idea=idea,lead_db=0,backing_db=-5 if backing else 0,room=.12)
+    if backing:
+        if not midi:
+            raise ValueError("外部伴奏需要配套旋律 MIDI，避免自动伴奏和源曲错拍")
+        cfg['backing']=str(Path(backing).resolve(strict=True))
+    if samples:
+        paths=[Path(x).resolve(strict=True) for x in samples]
+        if len({p.parent for p in paths})!=1 or len(set(p.stem for p in paths))!=len(paths):
+            raise ValueError("请从同一文件夹中选择不同名称的单字")
+        cfg['root']=str(paths[0].parent)
+        cfg['units']={p.stem:unit(p) for p in paths}
+        keys=list(cfg['units'])
+        cfg['lyrics']=[]
+        cursor=0
+        for _,_,duration,_ in cfg['lead']:
+            def cost(j):
+                a,b=cfg['units'][keys[j]]['vowel_ms']
+                return (max(3,duration*1000/(b-a)),(j-cursor)%len(keys))
+            chosen=min(range(len(keys)),key=cost)
+            cfg['lyrics'].append(keys[chosen])
+            cursor=(chosen+1)%len(keys)
+        # Keep requested voices represented when the phrase has enough notes.
+        from collections import Counter
+        counts=Counter(cfg['lyrics'])
+        for key in keys:
+            if not counts[key]:
+                choices=[i for i,k in enumerate(cfg['lyrics']) if counts[k]>1]
+                if not choices: break
+                i=min(choices,key=lambda i:cfg['lead'][i][2])
+                counts[cfg['lyrics'][i]]-=1
+                cfg['lyrics'][i]=key
+                counts[key]+=1
+    return cfg
+
+
+def inspect_audio(x):
+    if not np.isfinite(x).all() or not len(x):
+        raise ValueError('无有效音频')
+    mono=x.mean(axis=1) if x.ndim==2 else x
+    def level(y):
+        return round(float(20*np.log10(max(1e-10,float(y)))),2)
+    hop=SR//10
+    r=np.sqrt(np.add.reduceat(mono.astype(float)**2,np.arange(0,len(x),hop))/np.minimum(hop,len(x)-np.arange(0,len(x),hop)))
+    f,p=signal.welch(mono,fs=SR,nperseg=min(len(x),4096))
+    top=np.flatnonzero(r>max(.00001,r.max()*.04))
+    tempo=None
+    if len(x)>=SR*5 and len(top):
+        # Estimate inter-onset periodicity, not meter or the downbeat.
+        power=mono[:SR*60].astype(float)**2
+        e=np.sqrt(np.add.reduceat(power,np.arange(0,len(power),441))/441)
+        v=np.maximum(0,np.diff(e))
+        ac=signal.correlate(v-v.mean(),v-v.mean(),mode='full')[len(v)-1:]
+        if ac[0]>0:
+            lag=int(np.argmax(ac[31:101]))+31
+            tempo=round(6000/lag,1) if ac[lag]>.1*ac[0] else None
+    return dict(seconds=round(len(x)/SR,5),peak_dbfs=level(abs(x).max()),
+                rms_dbfs=level(np.sqrt(np.mean(x.astype(float)**2))),
+                full_scale_samples=int(np.count_nonzero(abs(x)>=1)),
+                first_active_block_s=float(top[0]/10) if len(top) else None,
+                centroid_hz=round(float(np.dot(f,p)/max(1e-18,p.sum())),2),
+                pulse_bpm_estimate=tempo,peak_window_s=round(float(np.argmax(r)/10),1))
+
+
+def sec(t):
+    return round(SR*t)
+
+
+def render(cfg,folder):
+    lead=cfg["lead"]
+    bpm=float(cfg["bpm"])
+    if not lead or not 10<=bpm<=600:
+        raise ValueError("检查旋律或速度")
+    parts=cfg.get("arrangement",[])
+    if cfg.get('backing') and parts:
+        raise ValueError('外部伴奏和内置伴奏不能叠加')
+    if not all(0<=t<=600 and 0<d<=60 and t+d<=600 and isinstance(n,int) and 0<=n<=127 and 0<v<=3
+               for t,n,d,v in lead+[r[1:5] for r in parts]):
+        raise ValueError("音符数据不合法，单曲最长 10 分钟")
+    if any(a[0]+a[2]>b[0]+.004 for a,b in zip(lead,lead[1:])):
+        raise ValueError("主旋律需要按时间排列，音符不能重叠")
+    if not all(abs(row[-1])<=1 for row in parts):
+        raise ValueError("声像应在 -1 到 1")
+    backing=decode(cfg['backing'],2) if cfg.get("backing") else None
+    end=max([t+d for t,n,d,v in lead]+[t+d for _,t,n,d,v,p in parts])
+    length=max(sec(end+.65),len(backing) if backing is not None else 0)
+    if length>sec(601):
+        raise ValueError("请先截取十分钟以内的片段")
+    bg=np.zeros((length,2),np.float32)
+    if backing is not None:
+        bg[:len(backing)]=backing
+    for j,(inst,t,n,d,v,pan) in enumerate(parts):
+        q=tone(inst,n,d,j)
+        bg[sec(t):sec(t)+len(q)]+=q[:,None]*v*np.sqrt([1-pan,1+pan])
+    bank=Bank(cfg,cfg.get('root','.')) if cfg.get('units') else None
+    if bank and len(cfg.get('lyrics',[]))!=len(lead):
+        raise ValueError("每个主音符都需要对应一个采样键")
+    scores=[]; risks=[]; measurement=[]
+    voice=np.zeros_like(bg)
+    for i,(s,n,d,v) in enumerate(lead):
+        key=cfg['lyrics'][i] if bank else cfg['timbre']
+        opt=cfg.get("expression",{}).get(str(i),{})
+        ms=round(d*1000)
+        event=dict(s=s,ms=ms,key=key,note=n,role='lead',lyric=key if bank else '',gain=.115*v)
+        if bank:
+            if ms<32:
+                raise ValueError(f'第 {i+1} 个音短于 32 ms，请合并装饰音')
+            for field in ('cents','gain_db','band_db','turns','scale'):
+                if field in opt: event[field]=opt[field]
+            times=[0]+[p[0] for p in event.get('turns',[])]+[ms]
+            if any(a>=b for a,b in zip(times,times[1:])):raise ValueError("转音时间顺序有误")
+            q,h=bank.sing(event)
+            start=sec(s)-h
+            a,b=cfg['units'][key]['vowel_ms']
+            if ms>3*(b-a):risks.append([round(s,3),'stretch',key,round(ms/(b-a),2)])
+            if start<0:
+                risks.append([s,'initial_attack_trimmed',key])
+                q=q[-start:];h+=start;start=0
+                q[:60]*=np.linspace(0,1,60)
+            err=round(float(onset_error(q,h)),2)
+            if abs(err)>35:risks.append([round(s,3),'onset_ms',key,err])
+            center=None
+            if ms>=110 and not event.get("turns"):
+                target=440*2**((n-69)/12)
+                floor=max(48,target*.56)
+                if len(q)/SR>3.2/floor:
+                    p=pm.Sound(q,SR).to_pitch(.005,floor,pitch_ceiling=target*1.75)
+                    f=p.selected_array["frequency"]
+                    u=(p.xs()-h/SR)/d
+                    ok=f[(f>0)&(u>.18)&(u<.8)]
+                    if len(ok)>=4:
+                        center=round(1200*float(np.log2(np.median(ok)/target)),2)
+                        if abs(center)>40:risks.append([round(s,3),'pitch_cents',key,center])
+            measurement.append(dict(index=i,s=s,key=key,attack_ms=err,center_cents=center))
+        else:
+            start=sec(s)
+            q=tone(key,n,d,i)*1.42
+        voice[start:start+len(q)]+=q[:,None]*event['gain']
+        scores.append(event)
+    voice*=min(1.,.92/max(1e-9,abs(voice).max()))
+    bg*=min(1.,.95/max(1e-9,abs(bg).max()))
+    room=float(cfg.get('room',.12))
+    if not 0<=room<=.6:raise ValueError('room 应在 0 到 0.6')
+    wet=voice.copy()
+    for ch in (0,1):
+        rng=np.random.default_rng(1024+ch)
+        ir=rng.normal(size=sec(.55))*np.exp(-np.arange(sec(.55))/sec(.108))
+        ir[:sec(.021)]=0
+        ir/=np.linalg.norm(ir)
+        wet[:,ch]+=room*signal.oaconvolve(voice[:,ch],ir.astype('f'))[:length]
+        lag=sec(60/bpm*.75)
+        wet[lag:,ch]+=room*.55*voice[:-lag,ch]
+    mix=wet*10**(cfg['lead_db']/20)+bg*10**(cfg['backing_db']/20)
+    mix=np.tanh(mix*1.42)
+    if abs(mix).max()<1e-6:raise ValueError('输出为静音')
+    mix*=min(1.,.865/abs(mix).max())
+    write_wave(folder/'lead.wav',voice)
+    write_wave(folder/'backing.wav',bg)
+    write_wave(folder/'mix.wav',mix)
+    mp3=folder/'mix.mp3'
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-nostdin','-v','error','-n','-i',str(folder/'mix.wav'),
+                    '-c:a','libmp3lame','-b:a','256k',str(mp3)],check=True)
+    decoded=decode(mp3,2)
+    if abs(len(decoded)-len(mix))>1:raise ValueError('编码后时长不符')
+    if np.max(abs(decoded))>=1:risks.append([0,'mp3_peak_overload'])
+    count=make_midi(scores,['lead'],mido.bpm2tempo(bpm),folder/'lead.mid')
+    report=dict(mode='measured_only',bpm=bpm,notes=count,lead=inspect_audio(voice),
+                mix=inspect_audio(mix),encoded=inspect_audio(decoded),review=risks,syllables=measurement)
+    dump(folder/'qc.json',report)
+    dump(folder/'score.json',cfg)
+    return report
+
+
+def run(cfg,out):
+    out=Path(out).resolve()
+    if out.exists():raise FileExistsError('请为新版本指定一个尚不存在的目录')
+    out.parent.mkdir(exist_ok=True,parents=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        folder=Path(tmp)/'bounce';folder.mkdir()
+        report=render(cfg,folder)
+        folder.rename(out)
+    return report
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    commands=parser.add_subparsers(dest='cmd',required=True)
+    create=commands.add_parser('create')
+    create.add_argument('idea')
+    create.add_argument('--midi',type=Path)
+    create.add_argument('--sample',action='append',default=[],type=Path)
+    create.add_argument('--backing',type=Path)
+    rendercmd=commands.add_parser('render')
+    rendercmd.add_argument('score',type=Path)
+    revise=commands.add_parser('revise')
+    revise.add_argument('score',type=Path)
+    revise.add_argument('patch',type=Path)
+    revise.add_argument('--feedback',required=True)
+    for cmd in (create,rendercmd,revise):
+        cmd.add_argument('--out',required=True,type=Path)
+    check=commands.add_parser('analyze')
+    check.add_argument('audio',type=Path)
+    commands.add_parser('doctor')
+    args=parser.parse_args()
+    if args.cmd=='doctor':
+        print(json.dumps(dict(python=sys.version.split()[0],ffmpeg=imageio_ffmpeg.get_ffmpeg_version(),
+                              numpy=np.__version__,engine='ready')))
+    elif args.cmd=='analyze':
+        print(json.dumps(inspect_audio(decode(args.audio,2))))
+    else:
+        cfg=plan(args.idea,args.midi,args.sample,args.backing) if args.cmd=='create' else read_json(args.score)
+        if args.cmd=='revise':
+            patch=read_json(args.patch)
+            allowed=set(cfg.keys()) | {'expression','lyrics','units','root','backing'}
+            if not isinstance(patch,dict) or not patch or set(patch)-allowed or {'history','format'} & set(patch):
+                raise ValueError('修改文件需要使用有效的乐谱字段')
+            cfg.setdefault('history',[]).append(dict(parent=args.score.resolve().parent.name,
+                feedback=args.feedback,fields=sorted(patch)))
+            cfg.update(patch)
+        res=run(cfg,args.out)
+        print(json.dumps(dict(folder=str(args.out),mix=res['mix'],flags=len(res['review'])),ensure_ascii=False))
+
+
+if __name__=='__main__':
+    try:main()
+    except (OSError,ValueError,KeyError,RuntimeError,subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))
