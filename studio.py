@@ -145,7 +145,11 @@ def render(cfg,folder):
     for j,(inst,t,n,d,v,pan) in enumerate(parts):
         q=tone(inst,n,d,j)
         bg[sec(t):sec(t)+len(q)]+=q[:,None]*v*np.sqrt([1-pan,1+pan])
-    bank=Bank(cfg,cfg.get('root','.')) if cfg.get('units') else None
+    if cfg.get('classic_zip'):
+        from classic import WorldBank
+        bank=WorldBank(cfg)
+    else:
+        bank=Bank(cfg,cfg.get('root','.')) if cfg.get('units') else None
     if bank and len(cfg.get('lyrics',[]))!=len(lead):
         raise ValueError("每个主音符都需要对应一个采样键")
     scores=[]; risks=[]; measurement=[]
@@ -155,6 +159,8 @@ def render(cfg,folder):
         opt=cfg.get("expression",{}).get(str(i),{})
         ms=round(d*1000)
         event=dict(s=s,ms=ms,key=key,note=n,role='lead',lyric=key if bank else '',gain=.115*v)
+        if cfg.get('text_tokens'):
+            event['lyric']=cfg['text_tokens'][i]
         if bank:
             if ms<32:
                 raise ValueError(f'第 {i+1} 个音短于 32 ms，请合并装饰音')
@@ -162,7 +168,26 @@ def render(cfg,folder):
                 if field in opt: event[field]=opt[field]
             times=[0]+[p[0] for p in event.get('turns',[])]+[ms]
             if any(a>=b for a,b in zip(times,times[1:])):raise ValueError("转音时间顺序有误")
+            if cfg.get('classic_zip') and i and s-lead[i-1][0]-lead[i-1][2]<=.09:
+                previous=scores[-1]
+                event['previous_note']=(previous.get('turns') or [[0,previous['note']]])[-1][1]
             q,h=bank.sing(event)
+            if cfg.get('classic_zip') and i:
+                prev=lead[i-1]
+                gap=s-prev[0]-prev[2]
+                # Limit preutterance on fast notes and crossfade the preceding vowel.
+                limit=sec(min(gap,.12) if gap>.09 else min(.38*prev[2],max(0,gap)+.055))
+                trim=max(0,h-limit)
+                if trim:
+                    q=q[trim:].copy()
+                    h-=trim
+                    q[:min(200,len(q))]*=np.linspace(0,1,min(200,len(q)))
+                left=max(0,sec(s)-h)
+                right=min(sec(s),sec(prev[0]+prev[2]))
+                if right>left:
+                    fade=np.linspace(0,np.pi/2,right-left)
+                    voice[left:right]*=np.cos(fade)[:,None]
+                    q[:right-left]*=np.sin(fade)
             start=sec(s)-h
             a,b=cfg['units'][key]['vowel_ms']
             if ms>3*(b-a):risks.append([round(s,3),'stretch',key,round(ms/(b-a),2)])
@@ -171,7 +196,8 @@ def render(cfg,folder):
                 q=q[-start:];h+=start;start=0
                 q[:60]*=np.linspace(0,1,60)
             err=round(float(onset_error(q,h)),2)
-            if abs(err)>35:risks.append([round(s,3),'onset_ms',key,err])
+            if abs(err)>35 and not cfg.get('classic_zip'):risks.append([round(s,3),'onset_ms',key,err])
+            if cfg.get('classic_zip') and err>35:risks.append([round(s,3),'late_attack_ms',key,err])
             center=None
             if ms>=110 and not event.get("turns"):
                 target=440*2**((n-69)/12)
@@ -246,6 +272,15 @@ def main():
     create.add_argument('--backing',type=Path)
     create.add_argument('--words',type=Path)
     commands.add_parser('guide').add_argument('request')
+    agent=commands.add_parser('sing')
+    agent.add_argument('request',type=Path)
+    agent.add_argument('--out',type=Path,required=True)
+    scan=commands.add_parser('bank-info')
+    scan.add_argument('bank',type=Path)
+    scan.add_argument('--out',type=Path,required=True)
+    extract=commands.add_parser('transcribe')
+    extract.add_argument('audio',type=Path)
+    extract.add_argument('--out',type=Path,required=True)
     rendercmd=commands.add_parser('render')
     rendercmd.add_argument('score',type=Path)
     revise=commands.add_parser('revise')
@@ -266,6 +301,23 @@ def main():
                               numpy=np.__version__,engine='ready')))
     elif args.cmd=='analyze':
         print(json.dumps(inspect_audio(decode(args.audio,2))))
+    elif args.cmd=='bank-info':
+        from classic import index
+        rows=index(args.bank)
+        if args.out.exists():raise FileExistsError(args.out)
+        dump(args.out,{k:sorted({v['pitch'] for v in vals}) for k,vals in rows.items()})
+        print(json.dumps(dict(aliases=len(rows),entries=sum(map(len,rows.values())))))
+    elif args.cmd=='transcribe':
+        from singing import transcribe
+        lead=transcribe(args.audio)
+        if args.out.exists():raise FileExistsError(args.out)
+        events=[dict(s=t,note=n,ms=round(d*1000),key='',role='lead') for t,n,d,v in lead]
+        print(json.dumps(dict(notes=make_midi(events,['lead'],500000,args.out),tempo='reference_only')))
+    elif args.cmd=='sing':
+        from singing import build
+        cfg=build(read_json(args.request))
+        res=run(cfg,args.out)
+        print(json.dumps(dict(folder=str(args.out),notes=res['notes'],flags=res['review'],engine=cfg['engine']),ensure_ascii=False))
     else:
         cfg=plan(args.idea,args.midi,args.sample,args.backing) if args.cmd=='create' else read_json(args.score)
         if args.cmd=='create' and args.words:
