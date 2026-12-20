@@ -44,7 +44,8 @@ def draft(count,bpm):
     return result
 
 def build(r):
-    from studio import unit,read_json
+    from engine import unit
+    from project import read_json
     text=tokens(r['lyrics'])
     words=r.get('readings',text)
     if not text or not isinstance(words,list) or len(words)!=len(text) or not all(isinstance(k,str) and k for k in words):

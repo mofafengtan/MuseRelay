@@ -20,7 +20,7 @@ def fingerprint(p):
 def revision():
     here=Path(__file__).parent
     return [SR,np.__version__,scipy.__version__,sys.version,sys.platform,
-            *[fingerprint(here/n) for n in ('voice.py','classic.py','cache04.py','studio.py')]]
+            *[fingerprint(here/n) for n in ('voice.py','classic.py','cache04.py','engine.py','analysis_audio.py')]]
 
 class Store:
     def __init__(self):

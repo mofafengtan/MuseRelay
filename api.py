@@ -1,0 +1,100 @@
+"""One public call contract for the CLI, Python and optional transports."""
+from pathlib import Path
+import sys
+from project import load,read_json,dump,revise
+
+# positional arguments, required options, optional options
+COMMANDS={
+    'guide': ('查询本地音乐规则',('request',),(),()),
+    'doctor': ('检查音频运行环境',(),(),()),
+    'create': ('根据想法、MIDI 或采样生成工程',('idea',),('out',),('midi','sample','backing','words','dry_only')),
+    'sing': ('读取歌声请求并渲染',('request',),('out',),('dry_only',)),
+    'render': ('渲染一份工程',('score',),('out',),('dry_only',)),
+    'revise': ('保护指定字段并另存修订',('score','patch'),('out','feedback'),('lock','dry_only')),
+    'batch': ('顺序渲染一批独立工程',('scores',),('out',),('dry_only',)),
+    'analyze': ('测量音频',('audio',),(),()),
+    'transcribe': ('识别单旋律并导出 MIDI',('audio',),('out',),()),
+    'bank-info': ('读取经典音源索引',('bank',),('out',),()),
+    'review': ('读取导出目录的工程与检测报告，返回风险和建议',('folder',),(),()),
+}
+ARRAYS={'lock','sample','scores'}
+
+def schema(name):
+    description,pos,required,optional=COMMANDS[name]
+    fields={}
+    for key in pos+required+optional:
+        if key in ARRAYS:
+            field={'type':'array','items':{'type':'string','minLength':1}}
+            if key=='scores':field['minItems']=1
+        elif key=='dry_only':
+            field={'type':'boolean'}
+        else:
+            field={'type':'string','minLength':1}
+        fields[key]=field
+    return dict(name=name,description=description,inputSchema=dict(
+        type='object',properties=fields,required=list(pos+required),additionalProperties=False))
+
+def validate(name,args):
+    if name not in COMMANDS:raise ValueError('未知操作 '+str(name))
+    spec=schema(name)['inputSchema']
+    fields=spec['properties']
+    if not isinstance(args,dict) or set(args)-fields.keys() or set(spec['required'])-args.keys():
+        raise ValueError('参数缺失或包含未知字段')
+    for key,value in args.items():
+        if key in ARRAYS:
+            valid=isinstance(value,list) and (key!='scores' or value) and all(isinstance(x,str) and x for x in value)
+        elif key=='dry_only':valid=type(value) is bool
+        else:valid=isinstance(value,str) and bool(value)
+        if not valid:raise ValueError('参数类型或长度错误 '+key)
+
+def call(name,arguments):
+    """Dispatch JSON-compatible arguments without shell execution."""
+    validate(name,arguments)
+    a=arguments
+    if name=='guide':
+        from knowledge import lookup
+        return lookup(a['request'])
+    if name=='review':
+        from evaluation import review
+        folder=Path(a['folder'])
+        return review(load(folder/'score.json'),read_json(folder/'qc.json'))
+    if name=='bank-info':
+        from classic import index
+        rows=index(Path(a['bank']))
+        out=Path(a['out'])
+        if out.exists():raise FileExistsError(out)
+        dump(out,{k:sorted({v['pitch'] for v in vals}) for k,vals in rows.items()})
+        return dict(aliases=len(rows),entries=sum(map(len,rows.values())))
+    import engine
+    if name=='doctor':
+        return dict(python=sys.version.split()[0],ffmpeg=engine.imageio_ffmpeg.get_ffmpeg_version(),
+                    numpy=engine.np.__version__,engine='ready')
+    if name=='analyze':
+        return engine.inspect_audio(engine.decode(a['audio'],2))
+    out=Path(a['out'])
+    dry=a.get('dry_only',False)
+    if name=='transcribe':
+        from singing import transcribe
+        if out.exists():raise FileExistsError(out)
+        lead=transcribe(a['audio'])
+        events=[dict(s=t,note=n,ms=round(d*1000),key='',role='lead') for t,n,d,v in lead]
+        return dict(notes=engine.make_midi(events,['lead'],500000,out),tempo='reference_only')
+    if name=='batch':
+        return engine.batch([Path(x) for x in a['scores']],out,dry)
+    if name=='sing':
+        from singing import build
+        cfg=build(read_json(a['request']))
+    elif name=='create':
+        from craft import fit_words
+        cfg=engine.plan(a['idea'],Path(a['midi']) if 'midi' in a else None,a.get('sample',()),a.get('backing'))
+        if 'words' in a:fit_words(cfg,read_json(a['words']))
+    else:
+        score=Path(a['score'])
+        cfg=load(score)
+        if name=='revise':
+            cfg=revise(cfg,read_json(a['patch']),a['feedback'],a.get('lock',[]),score.resolve().parent.name)
+    report=engine.run(cfg,out,dry=dry)
+    if name=='sing':
+        return dict(folder=str(out),notes=report['notes'],flags=report['review'],engine=cfg['engine'])
+    key='lead' if dry else 'mix'
+    return dict(folder=str(out),flags=len(report['review']),**{key:report[key]})

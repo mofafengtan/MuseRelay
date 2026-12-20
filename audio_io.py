@@ -1,7 +1,7 @@
 """Render a constant-tempo syllable score to aligned 24-bit stems and lyric MIDI."""
 import argparse
 import csv
-import json
+from project import read_json
 from pathlib import Path
 import subprocess
 
@@ -38,10 +38,6 @@ def write_wave(path, y):
     rate, z = wavfile.read(path)
     if rate != SR or z.shape != y.shape or any(np.max(abs(z[i:i+65536]/2**31-y[i:i+65536]))>1e-6 for i in range(0,len(z),65536)):
         raise ValueError(f"PCM readback failed: {path}")
-
-
-def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def make_midi(events, roles, tempo, dst):
