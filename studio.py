@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import shutil
+from craft import arrange, fit_words, lookup, assess
 
 import mido
 import numpy as np
@@ -50,6 +51,8 @@ def plan(idea, midi=None, samples=(), backing=None):
     else:
         cfg=sketch(idea)
     cfg.update(format=1,idea=idea,lead_db=0,backing_db=-5 if backing else 0,room=.12)
+    if not midi:
+        arrange(cfg)
     if backing:
         if not midi:
             raise ValueError("外部伴奏需要配套旋律 MIDI，避免自动伴奏和源曲错拍")
@@ -216,6 +219,7 @@ def render(cfg,folder):
     count=make_midi(scores,['lead'],mido.bpm2tempo(bpm),folder/'lead.mid')
     report=dict(mode='measured_only',bpm=bpm,notes=count,lead=inspect_audio(voice),
                 mix=inspect_audio(mix),encoded=inspect_audio(decoded),review=risks,syllables=measurement)
+    report['assessment']=assess(cfg,report)
     dump(folder/'qc.json',report)
     dump(folder/'score.json',cfg)
     return report
@@ -240,32 +244,46 @@ def main():
     create.add_argument('--midi',type=Path)
     create.add_argument('--sample',action='append',default=[],type=Path)
     create.add_argument('--backing',type=Path)
+    create.add_argument('--words',type=Path)
+    commands.add_parser('guide').add_argument('request')
     rendercmd=commands.add_parser('render')
     rendercmd.add_argument('score',type=Path)
     revise=commands.add_parser('revise')
     revise.add_argument('score',type=Path)
     revise.add_argument('patch',type=Path)
     revise.add_argument('--feedback',required=True)
+    revise.add_argument('--lock',action='append',default=[])
     for cmd in (create,rendercmd,revise):
         cmd.add_argument('--out',required=True,type=Path)
     check=commands.add_parser('analyze')
     check.add_argument('audio',type=Path)
     commands.add_parser('doctor')
     args=parser.parse_args()
-    if args.cmd=='doctor':
+    if args.cmd=='guide':
+        print(json.dumps(lookup(args.request),ensure_ascii=False))
+    elif args.cmd=='doctor':
         print(json.dumps(dict(python=sys.version.split()[0],ffmpeg=imageio_ffmpeg.get_ffmpeg_version(),
                               numpy=np.__version__,engine='ready')))
     elif args.cmd=='analyze':
         print(json.dumps(inspect_audio(decode(args.audio,2))))
     else:
         cfg=plan(args.idea,args.midi,args.sample,args.backing) if args.cmd=='create' else read_json(args.score)
+        if args.cmd=='create' and args.words:
+            fit_words(cfg,read_json(args.words))
         if args.cmd=='revise':
             patch=read_json(args.patch)
+            if not isinstance(patch,dict):
+                raise ValueError('修改内容须为 JSON 对象')
+            for key in args.lock:
+                if key not in cfg or key=='history' or patch.get(key,cfg[key])!=cfg[key]:
+                    raise ValueError('锁定字段不存在或被修改 '+key)
+            if patch.get('bpm',cfg['bpm'])!=cfg['bpm'] and 'lead' not in patch:
+                raise ValueError('改速需同步提供重新计时的 lead')
             allowed=set(cfg.keys()) | {'expression','lyrics','units','root','backing'}
             if not isinstance(patch,dict) or not patch or set(patch)-allowed or {'history','format'} & set(patch):
                 raise ValueError('修改文件需要使用有效的乐谱字段')
             cfg.setdefault('history',[]).append(dict(parent=args.score.resolve().parent.name,
-                feedback=args.feedback,fields=sorted(patch)))
+                feedback=args.feedback,fields=sorted(patch),verified_locks=args.lock))
             cfg.update(patch)
         res=run(cfg,args.out)
         print(json.dumps(dict(folder=str(args.out),mix=res['mix'],flags=len(res['review'])),ensure_ascii=False))

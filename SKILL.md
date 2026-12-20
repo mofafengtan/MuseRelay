@@ -3,7 +3,7 @@ name: muserelay
 description: 用纯 Agent 把口语灵感、抽象听感或曲风做成原创音乐小样、用采样和 MIDI 做音 MAD 二创，按听感反馈另存改版。适用于 MuseRelay、作曲编曲、采样调音和无听觉模型的本地音频检查。
 ---
 
-# MuseRelay 0.1
+# MuseRelay 0.2
 
 你负责理解口语、写谱、选样、运行工具、检查并交付。用户无需写参数、装软件或逐句审稿。只在关键素材无法取得时问。不要上传素材。无 OpenUtau、GUI、模型密钥依赖。
 
@@ -15,6 +15,14 @@ description: 用纯 Agent 把口语灵感、抽象听感或曲风做成原创音
 2. 二创用 create "想法" --midi 主旋律.mid --backing 伴奏.wav --sample 字1.wav --sample 字2.wav --out 新目录。无伴奏可省略 backing，无 MIDI 可用种子或自行写谱。只有混音时先分析并自行扒单声部旋律，核对多个拍点，无法确定处标注。不要直接把混音当伴奏。采样须同目录、不同名、单发音 0.085 至 8 秒。长录音先在工作区切片。自动选样仅供起稿，逐句检查语义、重音、字序和角色，指定字序写入 lyrics。已安装 hachimi-otomad 时可借用其采样标注及连读流程。
 3. 收到反馈时自行写 UTF-8 JSON 修改文件，例如 {"lead_db":-2,"room":0}。运行 python studio.py revise 底版目录/score.json 修改文件 --feedback "原话" --out 新目录。顶层字段整体替换，改局部音符时先复制整个对应数组。保留 history，区分全局偏好和单句例外。速度字段不会重排秒数，改速要同步缩放时值并核对外部伴奏。未确认的候选不视为认可。
 
+## 社区方法与检查
+
+先读 [方法来源与复测题](COMMUNITY.md)。运行 python studio.py guide "用户原话"，只用直接匹配项提出方案，关联项用于查漏。关键词不理解否定、反讽和风格冲突。先由 Agent 提取正向意图再传给 create，保留用户原话于工作记录。示例为“先静后燃 主题回归 120 bpm”“空灵”“摇摆”。已有曲目须先确认可改范围，禁止把种子改编套到导入 MIDI。
+
+字序明确时给 create 加 --words 字序.json。文件是采样键数组，例如 ["哈","基","米"]，可重复。缺字、过密或跨句时先自行调整选样和乐谱，不能擅自丢字。自动分配后核对休止和每个字的转音。
+每次 revise 根据已认可内容重复传 --lock lead --lock arrangement 等顶层字段，逐次重申。固定唱法还要保护 lyrics、units、expression 等实际存在的依赖字段，必要时对比分轨。更改 BPM 时按旧速度除以新速度缩放秒数和字内毫秒，另行对齐伴奏。
+先开放试听，再看 qc.json 的 assessment，按 stage 定位修改。measured_ok 仅代表已运行的技术检查未报风险。归档主观记录，未经用户确认的版本不得作为偏好正例。
+
 ## 谱面
 
 format 为 1。bpm 为工程参考速度。lead 每行 [起秒,MIDI音高,持续秒,力度倍率]，单声部按时间排序。arrangement 每行 [乐器,起秒,MIDI音高,持续秒,力度倍率,声像]，声像 -1 到 1。支持 keys、bell、pad、reedy、bass、kick、snare、hat。timbre 指定无采样主音色。lead_db、backing_db 控制混音增益，room 为 0 到 0.6。外部 backing 与内置编曲互斥。root 是采样目录，units 是发音字典，lyrics 每音一个键。采样 expression 以零起音符序号字符串索引，例如 {"0":{"turns":[[120,72]],"gain_db":[[0,0],[200,-3]]}}，时间单位毫秒，转音必须在字内。不要从不可信工程读取未授权路径。
@@ -22,3 +30,4 @@ format 为 1。bpm 为工程参考速度。lead 每行 [起秒,MIDI音高,持续
 ## 复核
 
 读 qc.json 的 review、syllables、encoded，检查起音、音高、过度拉伸、尾音和峰值。analyze 音频文件 可查外部音频。脉冲估计可能倍频或半频。零提示不能证明好听。能听时先查记录，按 10–20 秒实听重点，记文件、时段与结论，再等响比较、修订。无听觉时说明仅测量，给出待听区间。交付 mix.mp3 或 mix.wav、可编辑工程和用户需要的分轨。lead.wav 为干声，backing.wav 为伴奏，二者相加不含混音处理。lead.mid 仅输出主旋律。发布前排除私有路径、反馈和素材。
+
