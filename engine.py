@@ -82,6 +82,22 @@ def plan(idea, midi=None, samples=(), backing=None):
     return cfg
 
 
+def note_metrics(q,h,ms,n,d,event):
+    err=round(float(onset_error(q,h)),2)
+    center=None
+    if ms>=110 and not event.get("turns"):
+        target=440*2**((n-69)/12)
+        floor=max(48,target*.56)
+        if len(q)/SR>3.2/floor:
+            p=pm.Sound(q,SR).to_pitch(.005,floor,pitch_ceiling=target*1.75)
+            f=p.selected_array["frequency"]
+            u=(p.xs()-h/SR)/d
+            ok=f[(f>0)&(u>.18)&(u<.8)]
+            if len(ok)>=4:
+                center=round(1200*float(np.log2(np.median(ok)/target)),2)
+    return err,center
+
+
 def sec(t):
     return round(SR*t)
 
@@ -174,21 +190,10 @@ def _render(cfg,folder,stack,dry):
                 risks.append([s,'initial_attack_trimmed',key])
                 q=q[-start:];h+=start;start=0
                 q[:60]*=np.linspace(0,1,60)
-            err=round(float(onset_error(q,h)),2)
+            err,center=cache.check_audio(q,h,ms,n,d,event,note_metrics)
             if abs(err)>35 and not cfg.get('classic_zip'):risks.append([round(s,3),'onset_ms',key,err])
             if cfg.get('classic_zip') and err>35:risks.append([round(s,3),'late_attack_ms',key,err])
-            center=None
-            if ms>=110 and not event.get("turns"):
-                target=440*2**((n-69)/12)
-                floor=max(48,target*.56)
-                if len(q)/SR>3.2/floor:
-                    p=pm.Sound(q,SR).to_pitch(.005,floor,pitch_ceiling=target*1.75)
-                    f=p.selected_array["frequency"]
-                    u=(p.xs()-h/SR)/d
-                    ok=f[(f>0)&(u>.18)&(u<.8)]
-                    if len(ok)>=4:
-                        center=round(1200*float(np.log2(np.median(ok)/target)),2)
-                        if abs(center)>40:risks.append([round(s,3),'pitch_cents',key,center])
+            if center is not None and abs(center)>40:risks.append([round(s,3),'pitch_cents',key,center])
             measurement.append(dict(index=i,s=s,key=key,attack_ms=err,center_cents=center))
         else:
             start=sec(s)

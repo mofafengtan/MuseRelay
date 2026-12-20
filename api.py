@@ -5,6 +5,7 @@ from project import load,read_json,dump,revise
 
 # positional arguments, required options, optional options
 COMMANDS={
+    'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
     'guide': ('查询本地音乐规则',('request',),(),()),
     'doctor': ('检查音频运行环境',(),(),()),
     'create': ('根据想法、MIDI 或采样生成工程',('idea',),('out',),('midi','sample','backing','words','dry_only')),
@@ -51,6 +52,9 @@ def call(name,arguments):
     """Dispatch JSON-compatible arguments without shell execution."""
     validate(name,arguments)
     a=arguments
+    if name=='voice-build':
+        from voicebank import export
+        return export(a['source'],a['out'],a.get('reference'))
     if name=='guide':
         from knowledge import lookup
         return lookup(a['request'])
@@ -95,6 +99,7 @@ def call(name,arguments):
             cfg=revise(cfg,read_json(a['patch']),a['feedback'],a.get('lock',[]),score.resolve().parent.name)
     report=engine.run(cfg,out,dry=dry)
     if name=='sing':
-        return dict(folder=str(out),notes=report['notes'],flags=report['review'],engine=cfg['engine'])
+        return dict(folder=str(out),notes=report['notes'],flags=report['review'],engine=cfg['engine'],reading_changes=cfg.get('reading_changes',[]),
+                    preview=cfg.get('preview',False),source_issues=len(cfg.get('source_issues',[])))
     key='lead' if dry else 'mix'
     return dict(folder=str(out),flags=len(report['review']),**{key:report[key]})

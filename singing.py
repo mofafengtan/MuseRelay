@@ -46,8 +46,46 @@ def draft(count,bpm):
 def build(r):
     from engine import unit
     from project import read_json
+    preview='lyrics' not in r
+    if sum(k in r for k in ('source','bank','library','samples'))!=1:
+        raise ValueError('请指定唯一音源')
+    lib=None
+    if 'source' in r:
+        from voicebank import build as distill
+        lib=distill(r['source'],r.get('reference'))
+    elif 'library' in r:
+        lib=read_json(Path(r['library']))
+    if lib and lib.get('voice_format') not in (None,1):
+        raise ValueError('未知音源版本')
+    r=dict(r)
+    if lib and lib.get('kind')=='classic':
+        from cache04 import fingerprint
+        if fingerprint(lib['bank'])!=lib['sha256']:raise ValueError('音源已更新，请重新建库')
+        r['bank']=lib['bank']
+    if preview:
+        if any(k in r for k in ('midi','lead','melody','backing','readings')):
+            raise ValueError('指定旋律时需要 Agent 提供歌词')
+        if 'bank' in r:
+            from classic import index
+            rows=index(Path(r['bank']))
+            choices=[k for k in 'はきみまぼらあいうえお' if k in rows or '- '+k in rows]
+            if not choices:choices=[k[2:] for k in rows if k.startswith('- ')] or list(rows)
+        elif lib:
+            choices=list(lib.get('aliases',lib.get('units',{})))
+        else:choices=list(r['samples'])
+        if not choices:raise ValueError('没有可试听的音色')
+        r['lyrics']=[choices[i%len(choices)] for i in range(8)]
     text=tokens(r['lyrics'])
     words=r.get('readings',text)
+    changes=[]
+    if 'bank' in r:
+        from classic import index,select
+        from phonemes import resolve,classic_aliases
+        if not preview:rows=index(Path(r['bank']))
+        words,changes=resolve(text,classic_aliases(rows),r.get('readings'))
+    elif lib and lib.get('voice_format'):
+        from phonemes import resolve
+        words,changes=resolve(text,set(lib['aliases'])|set(lib['units']),r.get('readings'))
     if not text or not isinstance(words,list) or len(words)!=len(text) or not all(isinstance(k,str) and k for k in words):
         raise ValueError('每个歌词单元需要一项读音，分词可用数组')
     bpm=float(r.get('bpm',120))
@@ -62,14 +100,24 @@ def build(r):
              room=0,lead_db=0,backing_db=-5,text_tokens=text,source_text=r['lyrics'],readings=words)
     fit_words(cfg,words)
     if 'backing' in r:cfg['backing']=str(Path(r['backing']).resolve(strict=True))
+    if preview:cfg['preview']=True
+    if lib and lib.get('issues'):cfg['source_issues']=lib['issues']
+    if changes:cfg['reading_changes']=changes
     if 'bank' in r:
-        from classic import index,select
         cfg['classic_zip']=str(Path(r['bank']).resolve(strict=True))
-        cfg['units'],cfg['lyrics']=select(index(cfg['classic_zip']),words,cfg['lead'])
+        cfg['units'],cfg['lyrics']=select(rows,words,cfg['lead'])
         cfg['engine']='worldline'
     else:
-        if 'library' in r:
-            lib=read_json(Path(r['library']))
+        if lib and lib.get('voice_format'):
+            from voicebank import choose
+            keys=choose(lib,words,cfg['lead'])
+            used=dict.fromkeys(keys)
+            for key in keys:
+                if 'breath' in lib['units'][key]:
+                    used[lib['units'][key]['breath'][0]]=None
+            cfg.update(root=lib['root'],units={k:lib['units'][k] for k in used},lyrics=keys,
+                       sha256=lib['sha256'])
+        elif 'library' in r:
             if lib.get('classic_zip'):raise ValueError('请直接指定 ZIP')
             cfg.update(root=lib['root'],units={k:lib['units'][k] for k in set(words)})
         else:

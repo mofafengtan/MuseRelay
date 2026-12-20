@@ -1,15 +1,19 @@
 ---
 name: muserelay
-description: 用纯 Agent 把口语灵感、抽象听感或曲风做成原创音乐小样、用采样和 MIDI 做音 MAD 二创，导入 OpenUtau 经典音源，整篇歌词配唱、扒谱、调音，按听感反馈另存改版。适用于 MuseRelay、作曲编曲、采样调音和无听觉模型的本地音频检查。
+description: 用纯 Agent 把口语灵感、抽象听感或曲风做成原创音乐小样、用采样和 MIDI 做音 MAD 二创，从素材自动建音色库、适配读音、导入 OpenUtau 经典音源，整篇歌词配唱、扒谱、调音，按听感反馈另存改版。适用于 MuseRelay、作曲编曲、采样调音和无听觉模型的本地音频检查。
 ---
 
-# MuseRelay 0.5
+# MuseRelay 0.6
 
 你负责理解口语、写谱、选样、运行工具、检查并交付。用户无需写参数、装软件或逐句审稿。只在关键素材无法取得时问。不要上传素材。普通制作无需 OpenUtau。经典音源走本地无界面 Worldline。
 
 ## 统一入口
 
 默认通过 studio.py 的 CLI 完成任务。先用 guide 匹配意图，再制作、用 review 检查导出目录、结合实听判断，必要时另存修订。遇到多轮交互、程序调用或宿主对接，读 [调用与工程约定](INTERFACES.md)。可选 worker 按需启动。无需 MCP 服务。跨版本保留 format 1 谱面。对话中只给用户有用的结果。
+
+## 自动建库
+
+用户丢来录音、音源、文件夹或视频样品时先读 [音源导入](VOICEBANK.md)。Agent 优先用 source 直接出试听，多轮使用 voice-build 建立本地索引。检查 source_issues、reading_changes 和实际发音，不让用户手动配置。旧工程照原选择渲染，自动重选必须另存。
 
 ## 歌声入口
 

@@ -1,4 +1,4 @@
-# MuseRelay 0.5 调用与工程约定
+# MuseRelay 0.6 调用与工程约定
 
 只安装一份 Skill。日常默认由 Agent 执行本地 CLI。无需启动服务、配置额外模型密钥或安装 MCP。所有入口只适用于可信本地工程和素材。外部宿主若以后开放远程调用，必须自行校验文件访问范围和调用权限。
 
@@ -18,6 +18,7 @@ studio.py、worker.py 和 mcp_adapter.py 共用 api.call。project.py 管理工�
 在安装目录用对应解释器运行。工程、音源和输出推荐传绝对路径。输出目录必须为新路径。以下是 Agent 内部示例。
 
     python studio.py tools
+    python studio.py voice-build 素材目录 --out 本地库.json
     python studio.py guide "先静后燃，保留主旋律"
     python studio.py create "先静后燃 120 bpm" --out v1
     python studio.py review v1

@@ -72,6 +72,10 @@ class Store:
         except sqlite3.Error:pass
         finally:self.db.close()
 
+@lru_cache(maxsize=2)
+def decoder_digest(path,size,mtime,ctime):
+    return fingerprint(path)
+
 class NoteCache(Store):
     def __init__(self,bank,cfg):
         super().__init__()
@@ -90,6 +94,20 @@ class NoteCache(Store):
         self.put(key,json.dumps(info).encode())
         return info
 
+    def check_audio(self,q,h,ms,n,d,event,analyze):
+        if self.db is None:return analyze(q,h,ms,n,d,event)
+        import parselmouth
+        key=signature(['post-join',revision(),parselmouth.__version__,str(q.dtype),
+                       int(h),ms,n,d,bool(event.get('turns')),digest(q.tobytes()).hex()])
+        hits,misses=self.hits,self.misses
+        data=self.get(key)
+        if data is None:
+            result=analyze(q,h,ms,n,d,event)
+            self.put(key,json.dumps(result).encode())
+        else:result=json.loads(data)
+        self.hits,self.misses=hits,misses
+        return result
+
     def sing(self,e):
         if self.db is None:return self.bank.sing(e)
         u=self.bank.units[e['key']]
@@ -104,7 +122,10 @@ class NoteCache(Store):
                 self.files[name]=fingerprint(p)
             source=self.files[name]
             if self.bank.hashes.get(name,source)!=source:raise ValueError('采样摘要不匹配')
-            if not self.decoder:self.decoder=fingerprint(imageio_ffmpeg.get_ffmpeg_exe())
+            if not self.decoder:
+                exe=Path(imageio_ffmpeg.get_ffmpeg_exe()).resolve()
+                stat=exe.stat()
+                self.decoder=decoder_digest(exe,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
         args={k:v for k,v in e.items() if k not in ('s','gain','role','lyric')}
         key=signature([revision(),source,self.decoder,u,args])
         data=self.get(key)
