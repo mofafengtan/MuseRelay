@@ -45,3 +45,7 @@ batch.json
 *.dylib
 *.obj
 *.o
+
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal

@@ -5,6 +5,14 @@ from project import load,read_json,dump,revise
 
 # positional arguments, required options, optional options
 COMMANDS={
+    'learn': ('将有证据的反馈和版本差异存入本机库',('request',),(),()),
+    'recall': ('分层检索知识与本机案例',('request',),(),('project',)),
+    'forget-case': ('按 ID 移除本机案例或风格参考',('uid',),(),()),
+    'style-test': ('按曲目留一检验作者检索',('request',),(),()),
+    'style-add': ('保存原生风格特征',('request',),(),()),
+    'style-match': ('检索相似作品或乐句',('request',),(),()),
+    'style-profile': ('汇总指定作者或作品的多个参考',('request',),(),()),
+    'style-adapt': ('按参考生成独立演唱候选谱',('request',),('out',),()),
     'compile-native': ('将采样干声谱面编译为独立渲染工程',('score',),('out',),()),
     'extract': ('音频分离、识别、对齐与扒谱流水线',('request',),('out',),()),
     'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
@@ -54,6 +62,16 @@ def call(name,arguments):
     """Dispatch JSON-compatible arguments without shell execution."""
     validate(name,arguments)
     a=arguments
+    if name in ('recall','learn','forget-case'):
+        from experience import learn,recall,forget
+        if name=='learn':return learn(read_json(a['request']))
+        if name=='forget-case':return forget(a['uid'])
+        return recall(a['request'],a.get('project'))
+    if name.startswith('style-'):
+        import style
+        r=read_json(a['request'])
+        if name=='style-adapt':return style.adapt(r,a['out'])
+        return {'style-test':style.benchmark,'style-match':style.match,'style-profile':style.profile,'style-add':style.save}[name](r)
     if name=='compile-native':
         from compile_song import compile_song
         return compile_song(a['score'],a['out'])
