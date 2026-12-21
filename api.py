@@ -5,6 +5,8 @@ from project import load,read_json,dump,revise
 
 # positional arguments, required options, optional options
 COMMANDS={
+    'refine': ('保护句外干声并优化音符电平',('request',),('out',),()),
+    'music-lab': ('分析律动、风格聚类或选择评测区间',('request',),(),()),
     'learn': ('将有证据的反馈和版本差异存入本机库',('request',),(),()),
     'recall': ('分层检索知识与本机案例',('request',),(),('project',)),
     'forget-case': ('按 ID 移除本机案例或风格参考',('uid',),(),()),
@@ -62,6 +64,10 @@ def call(name,arguments):
     """Dispatch JSON-compatible arguments without shell execution."""
     validate(name,arguments)
     a=arguments
+    if name in ('refine','music-lab'):
+        import refine
+        r=read_json(a['request'])
+        return refine.optimize(r,a['out']) if name=='refine' else refine.lab(r)
     if name in ('recall','learn','forget-case'):
         from experience import learn,recall,forget
         if name=='learn':return learn(read_json(a['request']))
@@ -126,6 +132,12 @@ def call(name,arguments):
         score=Path(a['score'])
         cfg=load(score)
         if name=='revise':
+            if 'voice_gain' not in cfg:
+                from tempfile import TemporaryDirectory
+                with TemporaryDirectory() as td:
+                    base=Path(td)/'base'
+                    engine.run(cfg,base,dry=True)
+                    cfg=load(base/'score.json')
             cfg=revise(cfg,read_json(a['patch']),a['feedback'],a.get('lock',[]),score.resolve().parent.name)
     report=engine.run(cfg,out,dry=dry)
     if name=='sing':

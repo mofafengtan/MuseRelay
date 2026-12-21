@@ -200,7 +200,12 @@ def _render(cfg,folder,stack,dry):
             q=tone(key,n,d,i)*1.42
         voice[start:start+len(q)]+=q[:,None]*event['gain']
         scores.append(event)
-    voice*=min(1.,.92/max(1e-9,abs(voice).max()))
+    peak=float(abs(voice).max())
+    gain=cfg.get('voice_gain',min(1.,.92/max(1e-9,abs(voice).max())))
+    if not 0<gain<=1 or not np.isfinite(peak) or peak*gain>.920001:
+        raise ValueError("固定干声增益超限，请降低局部力度，底稿保持不变")
+    voice*=gain
+    cfg=dict(cfg,voice_gain=float(gain))
     if not dry:bg*=min(1.,.95/max(1e-9,abs(bg).max()))
     room=float(cfg.get('room',.12))
     if not 0<=room<=.6:raise ValueError('room 应在 0 到 0.6')

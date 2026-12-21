@@ -33,7 +33,7 @@ def revise(data,patch,feedback,locks,parent):
     if patch.get('bpm',cfg['bpm'])!=cfg['bpm'] and 'lead' not in patch:
         raise ValueError('改速需同步提供重新计时的 lead')
     allowed=set(cfg.keys()) | {'expression','lyrics','units','root','backing'}
-    if not isinstance(patch,dict) or not patch or set(patch)-allowed or {'history','format'} & set(patch):
+    if not isinstance(patch,dict) or not patch or set(patch)-allowed or {'history','format','voice_gain'} & set(patch):
         raise ValueError('修改文件需要使用有效的乐谱字段')
     cfg.setdefault('history',[]).append(dict(parent=parent,
         feedback=feedback,fields=sorted(patch),verified_locks=locks))

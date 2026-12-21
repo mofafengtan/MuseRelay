@@ -41,6 +41,7 @@ def main():
     print(json.dumps(result,ensure_ascii=False,allow_nan=False))
 
 if __name__=='__main__':
+    if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
     try:main()
     except (OSError,ValueError,KeyError,RuntimeError,subprocess.CalledProcessError) as exc:
         sys.exit(str(exc))

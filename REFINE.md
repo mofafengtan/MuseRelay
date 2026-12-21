@@ -1,0 +1,44 @@
+# MuseRelay 0.9　局部修订和原生分析
+
+默认仅操作可信本地工程。通过 studio.py、worker、MCP 的统一接口调用。完整 Windows 版带 mr_refine.dll，无需 Rust 或 DAW。其他平台用 native/CMakeLists.txt 构建 mr_refine，复制到 refine.py 旁。独立 muserelay.exe 继续使用原来的便携谱面，不提供这些新命令。
+
+## 保护干声
+
+原谱面首次渲染继续以 0.92 为峰值上限。导出的 score.json 固化 voice_gain。后续必须沿用这份谱面。revise 遇到旧谱会先干声渲染一次找回增益。峰值越界时拒绝写入，不会对全轨再次缩放。不要删除或修改该值绕过保护。手动改动未渲染过的旧 JSON 无法获知原增益。整曲重制另开工程。
+
+普通 revise 保护增益和指定的顶层字段。严格局部电平修改使用 refine，额外逐样本核对所有选中音符时间窗以外的干声。该保证不延伸到伴奏、总线、混响尾音或 MP3。需要混音时从合格谱面另存完整 render 并复听。
+
+## 实测修改
+
+    python studio.py refine request.json --out 新目录
+
+    {"score":"底稿/score.json","indices":[1,3],"target_dbfs":[-22,-24],"limit_db":4,"method":"direct"}
+
+参数路径相对当前工作目录。索引从 0 开始，1 至 16 个，不重复。每音取中间 60% 左声道 RMS。目标范围 −90 到 0 dBFS，由 Agent 根据听感意图与参考确定，限制调整量 0 到 12 dB，不含 0。先做直接补偿。锁定选区之外内容，包括未指定的中间音符。选中音符的辅音、交叉淡化若越界，保守拒绝。音频过弱或没有可靠参考时不要盲目补偿。
+
+| method | 用法 |
+|---|---|
+| direct | 一次计算分贝差，首选 |
+| home | 单音，最多八次。可传 response 如 [[-2,-25],[2,-21]]，按局部调整 dB 递增，第二列为测量值。只复用同一声库和相似上下文。 |
+| cma | 轻量全协方差搜索，Cholesky 采样，最小化各音电平误差。 |
+| evolve | 各组保留最佳值并交叉、扰动。可传 starts_db 二维数组，每行对应一种初始调整，最多八组。 |
+
+后两项 rounds 默认 3，范围 1–12，seed 默认 17。均只调音符力度，不自动改音高、采样、时间或音色。按次回调真实渲染，长谱成本较高。输出 lead.wav、lead.mid、score.json、qc.json 和 refine.json，记录每次分贝调整、误差或拒绝原因。没有更好结果时返回 baseline。pending 仅表示技术候选，不写个人库。核对词义、发音、前后衔接并实际试听，禁止把误差降低当作认可。
+
+## 无写入分析
+
+    python studio.py music-lab request.json
+
+每次任选一个 JSON。返回建议，由 Agent 决定是否另存应用。
+
+    {"op":"groove","score":"A.json","reference":"B.json","amount":0.35,"beats":4}
+    {"op":"clusters","vectors":[[1,0],[0,1],[1,0]],"k":2}
+    {"op":"screen","levels":[-38,-29,-18,-22,-25],"width":3}
+    {"op":"eq","gap":[[120,0],[1000,2],[8000,0]]}
+    {"op":"peak","audio":"lead.wav"}
+
+groove 将参考的起点偏移和力度按十六分音符拍位迁移，要求已对齐小节起点和相同拍号，beats 为每小节四分音符数。限制重叠，输出 lead 提案。clusters 对同维非零特征做球面小批量聚类，采用最远点初始化，不应把聚类标签视为作者或好恶。screen 在等间隔电平序列上按均值与变化量选初筛窗口，返回起始索引。eq 按 44.1 kHz 拟合单个峰值均衡器，输入频率和期望增减分贝，最高 ±6 dB，只诊断不施加。peak 在解码至 44.1 kHz 后进行四倍过采样峰值估计，不是认证计量结果。
+
+## 来源
+
+按 Kumi 2b5c35c4ba2d5ee27e957ec6c23a7732f9c90ddd 中 kumi-listening 的 home、cmaes、notes、probes、fit、goal、music/clusters，kumi-agent 的 evolve 和 kumi-media 的 audio/dsp 进行轻量 C++ 重写。保留选用的核心算法，省略 DAW、设备、训练模型及持久化部分，行为不保证与上游数值一致。参考 https://github.com/user1303836/kumi/tree/2b5c35c4ba2d5ee27e957ec6c23a7732f9c90ddd/crates 与 notices/Kumi.md。
