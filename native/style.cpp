@@ -5,14 +5,24 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <vector>
+#include <cstdlib>
+#include <memory>
 #ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
 #endif
 using namespace std;
 struct Note {double t,p,d,g,r,c;};
-using Features=vector<double>;
+struct Features {
+    double v[16]{};
+    size_t n;
+    explicit Features(size_t count):n(count){if(n>16)std::abort();}
+    double* begin(){return v;}
+    double* end(){return v+n;}
+    size_t size()const{return n;}
+    double& operator[](size_t i){return v[i];}
+    double operator[](size_t i)const{return v[i];}
+};
 static double clip(double v){return clamp(v,0.,1.);}
 static void emit(const Features& a){
     putchar('[');
@@ -23,9 +33,11 @@ static int profile(){
     int n;
     double bpm;
     if(scanf("%lf%d",&bpm,&n)!=2||n<0||n>100000||!(bpm>0&&bpm<=600))return 2;
-    vector<Note> a(n);
+    unique_ptr<Note[],decltype(&free)> a(static_cast<Note*>(calloc(n,sizeof(Note))),free);
+    if(n&&!a)return 2;
     double end=0;
-    for(auto& e:a){
+    for(int i=0;i<n;i++){
+        Note& e=a[i];
         if(scanf("%lf%lf%lf%lf%lf%lf",&e.t,&e.p,&e.d,&e.g,&e.r,&e.c)!=6)return 2;
         if(!(e.t>=0&&e.t<3600&&e.p>=0&&e.p<=127&&e.d>0&&e.d<601&&e.g>=0&&e.g<=10&&e.c>=0&&e.c<20000&&e.r>=0&&e.r<10000))return 2;
         end=max(end,e.t+e.d);

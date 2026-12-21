@@ -35,7 +35,12 @@ extract 请求中 device 允许 auto（默认）、cpu、gpu。auto 遇到驱动
 
 C++17。使用 cmake -S native -B build，然后 cmake --build build --config Release，再 cmake --install build --config Release --prefix .。本次在 Windows x64 使用 Zig 0.14.1 直接编译，命令如下。
 
-    zig c++ -O3 -std=c++17 -ffp-contract=off -target x86_64-windows-gnu -mcpu=baseline -municode native/core.cpp -o muserelay.exe
-    zig c++ -O3 -ffp-contract=off -DMR_DLL -shared -target x86_64-windows-gnu -mcpu=baseline native/core.cpp -o mr_core.dll
+    zig c++ -O3 -s -flto -std=c++17 -ffp-contract=off -target x86_64-windows-gnu -mcpu=baseline -municode native/core.cpp -o muserelay.exe
+    zig c++ -O3 -s -std=c++17 -ffp-contract=off -DMR_DLL -shared -target x86_64-windows-gnu -mcpu=baseline native/core.cpp -o mr_core.dll
 
 新编译器或硬件必须复测，不默认跨平台逐样本一致。运行 python -m unittest discover -v，另在关闭缓存时比较两条采样路径。独立版比较解码后的 PCM，WAV 封装字段可不同。GPU 采用波形误差、分离指标、听感和下游 MIDI 综合验证。
+
+    zig c++ -O3 -s -std=c++17 -fno-exceptions -fno-rtti -ffp-contract=off -target x86_64-windows-gnu -mcpu=baseline native/style.cpp -o mr_style.exe
+    zig c++ -Os -s -ffp-contract=off -fno-exceptions -fno-rtti -nostdlib++ -shared native/refine.cpp -o mr_refine.dll
+
+从 0.9.2 开始，ABI 1 增加可选 mr_phases 与 mr_hann，按实际脉冲宽度分配单个工作缓冲区。余弦用 NumPy 原地计算以保持精度。缺少两个扩展入口时走旧版窗口实现。完整包保留原来的分析库和可选 GPU 路径。只对便携播放器启用链接时优化。版本发布前核对 SHA256.txt，混用旧 DLL 仅用于兼容性测试。

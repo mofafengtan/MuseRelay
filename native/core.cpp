@@ -18,6 +18,36 @@ static double interp(const double* q,int count,double at){
 }
 API int mr_version(){return 1;}
 
+#ifdef MR_DLL
+// Optional ABI 1 extension. Query size first, then fill a single phase buffer.
+// Preserve NumPy's cosine backend: even a one-ulp change can alter the wet mix.
+API int mr_phases(const double* rows,int pulses,int frames,int* offsets,double* phase,int capacity){
+    if(!rows||!offsets||pulses<1||frames<1||frames>44100*65)return -1;
+    int total=0;
+    for(int p=0;p<pulses;p++){
+        const double* r=rows+size_t(p)*7;
+        double c=r[0],w=r[1];
+        if(!isfinite(c)||fabs(c)>1e8||!(w>0&&w<=100000))return -2;
+        int a=(int)ceil(c-w),b=(int)floor(c+w);
+        if(a<0)a=0;
+        if(b>=frames)b=frames-1;
+        offsets[p]=total;
+        if(b<a)continue;
+        int next=total+(b-a+1);
+        if(next>32*frames+100000||(phase&&next>capacity))return -3;
+        if(phase)for(int i=a;i<=b;i++){
+            double u=(i-c)/w;
+            phase[total+i-a]=3.141592653589793*(u<-1?-1:u>1?1:u);
+        }
+        total=next;
+    }
+    return total;
+}
+API void mr_hann(double* v,int n){
+    for(int i=0;i<n;i++)v[i]=.5+.5*v[i];
+}
+#endif
+
 // Columns: center, half width, mark A/B, stretch A/B and phase blend.
 API int mr_grains(const double* q,int count,const double* rows,int pulses,
                   double* y,int frames,double* w,const double* window_table,const int* offsets){

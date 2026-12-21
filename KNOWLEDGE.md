@@ -29,4 +29,4 @@ general 来自工程内的通用规则，guide 始终只查这部分。personal 
 - 作者示例为 {"artist":"莫扎特","role":"quartet-full"}，分组测试为 {"role":"quartet-full"}。每位作者至少两首互不重复的作品，留出整首并排除重复指纹。样本少、近似平分或跨乐章失败时不作作者归属判断。
 - 修订示例为 {"score":"原谱.json","role":"lead","work":"参考曲","strength":0.5}。只输出候选，默认不动字序、旋律、节奏和角色。演唱参考调整力度轮廓及已有音分曲线，无表情的曲谱参考仅按密度引导力度。单项变化限幅 20%。不会克隆嗓音或自动重写和声与段落。候选必须重新渲染并等响试听。结果不自动加入偏好。
 - 免 Python 原生测量器 mr_style.exe 从 stdin 读 ASCII，首行为 BPM 与音符数，每行给出起秒、MIDI、时长秒、力度、转音数、音分偏移绝对峰值，末行 LF 后可附单声道 24000 Hz f32le。输出 JSON。--ensemble 模式首行为事件数和声部数，随后每行为声部下标、音高、开始和结束网格，单位为八分之一拍。格式解析、索引与策略仍由 Python 处理。
-- 构建使用 native/CMakeLists.txt，或 zig c++ -O3 -std=c++17 -ffp-contract=off -target x86_64-windows-gnu -mcpu=baseline native/style.cpp -o mr_style.exe。通用检索依赖 Python 自带 SQLite 的 FTS5 支持。额外曲谱导入才需要 requirements-score.txt。无向量数据库服务，无模型训练。
+- 构建使用 native/CMakeLists.txt，或 zig c++ -O3 -s -fno-exceptions -fno-rtti -std=c++17 -ffp-contract=off -target x86_64-windows-gnu -mcpu=baseline native/style.cpp -o mr_style.exe。通用检索依赖 Python 自带 SQLite 的 FTS5 支持。额外曲谱导入才需要 requirements-score.txt。无向量数据库服务，无模型训练。
