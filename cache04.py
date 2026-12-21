@@ -127,7 +127,7 @@ class NoteCache(Store):
                 stat=exe.stat()
                 self.decoder=decoder_digest(exe,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
         args={k:v for k,v in e.items() if k not in ('s','gain','role','lyric')}
-        key=signature([revision(),source,self.decoder,u,args])
+        key=signature([revision(),getattr(self.bank,'engine_id','external'),source,self.decoder,u,args])
         data=self.get(key)
         if data is not None:
             head,kind=struct.unpack_from('<iB',data)

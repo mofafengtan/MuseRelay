@@ -36,3 +36,12 @@ qc.json
 batch.json
 *.dll
 *.exe
+
+# Native builds and private plans
+*.lib
+*.pdb
+*.mrp
+*.so
+*.dylib
+*.obj
+*.o

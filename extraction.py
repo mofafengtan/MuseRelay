@@ -82,7 +82,8 @@ def process(r,folder):
     flags=[]
     report=dict(mode=mode,seconds=len(x)/SR,flags=flags)
     if mode=='mix':
-        vocal,bg=separate(x)
+        from gpu_backend import split
+        vocal,bg,report['separation']=split(x,r.get('device','auto'))
         report['sum_error']=float(abs(vocal+bg-x).max())
         wavfile.write(folder/'backing.wav',SR,bg)
         wavfile.write(folder/'vocals.wav',SR,vocal)

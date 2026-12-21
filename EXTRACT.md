@@ -1,8 +1,10 @@
-# MuseRelay 0.7 本地音频导入
+# MuseRelay 0.7.1 本地音频导入
 
 Agent 先找用户已有的干声、分轨、歌词和谱面。已有可靠人声就用 solo，普通语音切字用 speech，只有混音才用 mix。分析完成后按可用证据比较候选。保留原词和原始文件。严禁把识别猜测覆盖用户歌词。核心制作与旧版 transcribe 无需下载新模型。
 
 ## 环境
+
+Windows 混音分离默认按设备自动选择，细节与安装见 [原生核心](NATIVE.md)。使用 device 为 cpu 可复现原 CPU 后端。
 
 仅按需要在隔离环境安装 requirements-analysis.txt。模型在 MUSERELAY_MODELS 指定的目录，默认 Windows 为本地应用数据下的 MuseRelay/models/v07。调用 python setup_models.py separation speech 可分别下载或校验两个后端，使用 SHA-256 校验，不上传素材。首次下载需要网络和临时磁盘空间。模型权重不随版本库分发，使用者应核对各自许可。
 

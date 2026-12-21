@@ -18,8 +18,8 @@ def session(path):
     opt.enable_cpu_mem_arena=False
     return ort.InferenceSession(str(path),opt,providers=['CPUExecutionProvider'])
 
-def separate(x):
-    model=session(root()/'Kim_Vocal_2.onnx')
+def separate(x,model=None):
+    if model is None:model=session(root()/'Kim_Vocal_2.onnx')
     size=7680
     hop=1024
     length=255*hop

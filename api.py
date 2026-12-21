@@ -5,6 +5,7 @@ from project import load,read_json,dump,revise
 
 # positional arguments, required options, optional options
 COMMANDS={
+    'compile-native': ('将采样干声谱面编译为独立渲染工程',('score',),('out',),()),
     'extract': ('音频分离、识别、对齐与扒谱流水线',('request',),('out',),()),
     'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
     'guide': ('查询本地音乐规则',('request',),(),()),
@@ -53,6 +54,9 @@ def call(name,arguments):
     """Dispatch JSON-compatible arguments without shell execution."""
     validate(name,arguments)
     a=arguments
+    if name=='compile-native':
+        from compile_song import compile_song
+        return compile_song(a['score'],a['out'])
     if name=='extract':
         from extraction import extract
         return extract(read_json(a['request']),Path(a['out']))
@@ -75,7 +79,11 @@ def call(name,arguments):
         return dict(aliases=len(rows),entries=sum(map(len,rows.values())))
     import engine
     if name=='doctor':
-        return dict(python=sys.version.split()[0],ffmpeg=engine.imageio_ffmpeg.get_ffmpeg_version(),
+        from devices import adapters,provider_dir
+        from native_core import backend
+        return dict(dsp='native' if backend()[0] else 'python',adapters=adapters(),
+                    directml_installed=(provider_dir()/'onnxruntime').is_dir(),
+                    python=sys.version.split()[0],ffmpeg=engine.imageio_ffmpeg.get_ffmpeg_version(),
                     numpy=engine.np.__version__,engine='ready')
     if name=='analyze':
         return engine.inspect_audio(engine.decode(a['audio'],2))

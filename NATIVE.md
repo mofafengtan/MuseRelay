@@ -1,0 +1,41 @@
+# 原生核心与 GPU
+
+Windows x64 发行包可以单独使用 muserelay.exe。它不需要 Python、FFmpeg、OpenUtau、GPU、联网或额外安装编译器。完整版仍由 Agent 从 studio.py 调用，保留编辑、知识、检测、声库和分析功能。独立 EXE 不读取任意 score.json。
+
+## 独立采样合成
+
+    muserelay.exe --sing notes.tsv take.wav 哈.wav 基.wav 米.wav
+
+可直接复制以下数字到文本。用空格或 Tab 分隔，每行依次为起点毫秒、时长毫秒、MIDI 音高、命令行样本序号（从 1 开始）、目标 RMS。单声部时序不得重叠。建议把样品和输出都放在项目目录，输出使用不存在的文件名。谱面只需数字，注释行以 # 开头。
+
+    0 240 64 1 0.13
+    250 240 67 2 0.13
+    500 460 69 3 0.13
+
+支持清晰单发音 WAV，约 85 ms 到 8 秒，单或双声道，8–192 kHz，整数 PCM 16/24/32 或 32 位浮点。优先 44.1 kHz。程序用自相关找周期，自动估计一段稳定元音。若自动读错，可在行尾补三列，即原音 Hz、元音起始毫秒、结束毫秒，例如 510 51 101。该快速路径适合试听，复杂辅音、换气与混音仍优先使用完整工程。
+
+## 高保真采样干声
+
+    python studio.py compile-native score.json --out song.mrp
+    muserelay.exe song.mrp lead.wav
+
+编译器运行在装有 MuseRelay 的机器上，负责解码、音高标记、计算音符与控制曲线。MRP1 保存来源采样、周期位置、插值与滤波参数，不保存渲染成品。目标机器只需 EXE 和 MRP 文件即可重新合成。C++ 执行重叠相加、字头过渡、双向滤波、增益包络与 24 位双声道输出。每份工程对应一个采样声部，长度按该声部末音加 650 ms，不补到外部伴奏尾部。改谱后需重新编译。不支持 Worldline、器乐谱、外部混响、MIDI、伴奏和母带导出。MRP 含私人素材，仅使用可信项目，不提交到 Git。
+
+## Python 兼容路径
+
+CLI 和 worker 使用原有命令。自动检测同目录 mr_core.dll，找不到或 ABI 不符时退回 Python。原生库仅负责采样重合成中的逐周期插值和重叠相加，NumPy 保留窗函数以复现浮点结果。Python 和 DLL 使用独立缓存键。MUSERELAY_ENGINE 可指定 auto、python 或 native，强制 native 缺库则报错。doctor 显示当前状态。更换 DLL 后重启 worker。请勿从未知来源安装原生二进制。
+
+## 人声分离加速
+
+Windows 版使用 DirectML，每个混音分析任务启动隔离进程，支持自动选择显存较大的硬件适配器。仅 Kim Vocal 2 分离使用 GPU。GAME、中文 CTC、采样渲染和分离前后频谱变换保留 CPU 路径。已有 CPU 依赖按 EXTRACT.md 安装。需要 GPU 时在同一个 Python 环境执行 python setup_gpu.py，自动通过 uv 或 pip 安装隔离的 onnxruntime-directml 1.24.4。默认目录位于本地应用数据的 MuseRelay/runtime/dml。MUSERELAY_DML 可覆盖目录。不要在 CPU 虚拟环境里直接覆盖 onnxruntime。GPU 运行库与 Python 版本和架构必须匹配。
+
+extract 请求中 device 允许 auto（默认）、cpu、gpu。auto 遇到驱动、初始化、子进程或设备问题会在 CPU 重试并记录原因。gpu 要求后端实际执行，失败即报错。MUSERELAY_DEVICE_ID 按 doctor 的 DXGI 编号指定。输出 analysis.json 的 separation 字段含设备名、运行库版本和节点统计。诊断模式开启 profiling，只在临时目录保存，任务结束自动清理。长音频建议分段，临时目录需要容纳输入与人声浮点数据。直接使用本地文件，不上传音频。
+
+## 从源码构建
+
+C++17。使用 cmake -S native -B build，然后 cmake --build build --config Release，再 cmake --install build --config Release --prefix .。本次在 Windows x64 使用 Zig 0.14.1 直接编译，命令如下。
+
+    zig c++ -O3 -std=c++17 -ffp-contract=off -target x86_64-windows-gnu -mcpu=baseline -municode native/core.cpp -o muserelay.exe
+    zig c++ -O3 -ffp-contract=off -DMR_DLL -shared -target x86_64-windows-gnu -mcpu=baseline native/core.cpp -o mr_core.dll
+
+新编译器或硬件必须复测，不默认跨平台逐样本一致。运行 python -m unittest discover -v，另在关闭缓存时比较两条采样路径。独立版比较解码后的 PCM，WAV 封装字段可不同。GPU 采用波形误差、分离指标、听感和下游 MIDI 综合验证。

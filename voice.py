@@ -60,6 +60,8 @@ def sample_sf2(path, name):
 
 class Bank:
     def __init__(self, data, root, sfroot=None):
+        from native_core import backend
+        self.dll,self.engine_id=backend()
         self.units = data["units"]
         self.hashes = data.get("sha256", {})
         self.root = Path(root).resolve()
@@ -175,24 +177,31 @@ class Bank:
         frac = loc-left
         width = step[np.clip(centers.astype(int), 0, length-1)]*1.015
         scale = ev.get("scale", np.clip((hz(midi)*np.median(periods)/SR)**.61, .55, 1.58))
-        # Chunk the pulse matrix for long vowels.
-        y = np.zeros(length)
-        weights = np.zeros(length)
-        grid = np.arange(len(q))
-        for start in range(0, len(centers), 256):
-            sl = slice(start, start+256)
-            half = int(width[sl].max())+1
-            ix = np.round(centers[sl]).astype(int)[:,None] + np.arange(-half,half+1)
-            off = ix-centers[sl,None]
-            win = .5+.5*np.cos(np.pi*np.clip(off/width[sl,None],-1,1))
-            grains = 0
-            for j, wt in ((left[sl], 1-frac[sl]), (left[sl]+1, frac[sl])):
-                speed = scale*(periods[j]/np.median(periods))**.77
-                grains += wt[:,None]*np.interp(marks[j,None]+off*speed[:,None],grid,q)
-            ok = (ix >= 0) & (ix < length)
-            np.add.at(y, ix[ok], (win*grains)[ok])
-            np.add.at(weights, ix[ok], win[ok])
-        y /= np.maximum(weights, .45)
+        if self.dll or hasattr(self,'exporter'):
+            from native_core import pulses,grains
+            rows=pulses(marks,periods,scale,centers,width,left,frac)
+            if hasattr(self,'exporter'):
+                return self.exporter.write(self,ev,q,rows,attack,ahead,length,held,d,marks)
+            y=grains(self.dll,q,rows,length)
+        else:
+            # Chunk the pulse matrix for long vowels.
+            y = np.zeros(length)
+            weights = np.zeros(length)
+            grid = np.arange(len(q))
+            for start in range(0, len(centers), 256):
+                sl = slice(start, start+256)
+                half = int(width[sl].max())+1
+                ix = np.round(centers[sl]).astype(int)[:,None] + np.arange(-half,half+1)
+                off = ix-centers[sl,None]
+                win = .5+.5*np.cos(np.pi*np.clip(off/width[sl,None],-1,1))
+                grains = 0
+                for j, wt in ((left[sl], 1-frac[sl]), (left[sl]+1, frac[sl])):
+                    speed = scale*(periods[j]/np.median(periods))**.77
+                    grains += wt[:,None]*np.interp(marks[j,None]+off*speed[:,None],grid,q)
+                ok = (ix >= 0) & (ix < length)
+                np.add.at(y, ix[ok], (win*grains)[ok])
+                np.add.at(weights, ix[ok], win[ok])
+            y /= np.maximum(weights, .45)
         if attack:
             h = max(0, marks[0]-attack-(frames(7) if d.get("sibilant") else 0))
             consonant = q[h:h+attack].copy()
