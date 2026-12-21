@@ -41,5 +41,8 @@ class TestRefine(unittest.TestCase):
             self.assertLess(ans['after'],ans['before'])
             self.assertTrue(np.array_equal(y[15000:],audio(method)[15000:]))
     def test_reject(self):
+        out=self.d/'window'
+        result=refine.optimize(dict(score=self.p,indices=[1],target_dbfs=[-24],pre_ms=10),out)
+        self.assertAlmostEqual(result['edit_seconds'][0][0],.69)
         with self.assertRaises(ValueError):refine.lab(dict(op='clusters',vectors=[[0,0]]))
         with self.assertRaises(ValueError):refine.optimize(dict(score=self.p,indices=[-1],target_dbfs=[-10]),self.d/'out')

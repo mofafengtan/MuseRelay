@@ -87,9 +87,15 @@ def optimize(r,out):
             return y
         original=pcm(base)
         locked=np.ones(len(original),bool);windows=[]
+        pre=float(r.get('pre_ms',0))/1000
+        if not 0<=pre<=.12:raise ValueError('前置窗口应在 0 至 120 毫秒内')
+        spans=[]
         for i in ids:
             s,_,d,_=cfg['lead'][i]
-            locked[round(s*SR):round((s+d)*SR)]=False
+            prev=cfg['lead'][i-1] if i else None
+            left=max(s-pre,min(s,prev[0]+prev[2]) if prev else 0)
+            spans.append([left,s+d])
+            locked[round(left*SR):round((s+d)*SR)]=False
             windows.append(slice(round((s+.2*d)*SR),round((s+.8*d)*SR)))
         def measure(y):
             values=np.array([np.mean((y[w,0].astype(float)/2147483648)**2) for w in windows])
@@ -145,7 +151,7 @@ def optimize(r,out):
                 seeds=.5+seeds/(2*limit)
                 lib.evolve(n,rounds,seed,ptr(seeds),len(seeds),callback)
             if failures:raise failures[0]
-        result=dict(status='pending' if win else 'baseline',method=mode,indices=ids,target=target.tolist(),before=error(initial),after=best,trials=trace)
+        result=dict(edit_seconds=spans,status='pending' if win else 'baseline',method=mode,indices=ids,target=target.tolist(),before=error(initial),after=best,trials=trace)
         final=win or cfg
         if win:final.setdefault('history',[]).append(dict(operation='refine',indices=ids,method=mode,verdict='pending'))
         dest=Path(tmp)/'final'
