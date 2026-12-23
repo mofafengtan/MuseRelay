@@ -44,3 +44,20 @@ C++17。使用 cmake -S native -B build，然后 cmake --build build --config Re
     zig c++ -Os -s -ffp-contract=off -fno-exceptions -fno-rtti -nostdlib++ -shared native/refine.cpp -o mr_refine.dll
 
 从 0.9.2 开始，ABI 1 增加可选 mr_phases 与 mr_hann，按实际脉冲宽度分配单个工作缓冲区。余弦用 NumPy 原地计算以保持精度。缺少两个扩展入口时走旧版窗口实现。完整包保留原来的分析库和可选 GPU 路径。只对便携播放器启用链接时优化。版本发布前核对 SHA256.txt，混用旧 DLL 仅用于兼容性测试。
+
+## 脚本化构建、打包与安装同步
+
+统一使用仓库根目录的 release.py（纯标准库，不依赖额外包）：
+
+    python release.py build-native --stage dist/native-stage
+    python release.py package --stage dist/native-stage --out dist
+    python release.py sync-install --target "安装的技能目录" --dry-run
+    python release.py sync-install --target "安装的技能目录" --stage dist/native-stage --backup work/sync-backup --run-tests
+    python release.py verify --dir "安装的技能目录"
+
+- Zig 查找顺序：`--zig` 参数 > 环境变量 `ZIG` > 仓库根目录 `local-zig.txt`（已 gitignore，格式同 `local-python.txt`，取首个非空非 `#` 行作为 `zig.exe` 路径）> `PATH`。构建会记录 `zig version`，并从 ziglang 目录复制 5 份工具链许可证到 `stage/notices/`。
+- `build-native` 直接调用 `zig c++`，源文件和输出文件都传解析后的绝对路径（正斜杠），不要把 Git Bash 的 `/c/...` 路径传给 zig，否则会报 `CacheCheckFailed`。缓存目录通过环境变量 `ZIG_LOCAL_CACHE_DIR` / `ZIG_GLOBAL_CACHE_DIR` 传入（默认 `stage` 同级的 `zig-cache/`），不要追加 `--cache-dir` 命令行参数，那会被转发给 clang 报未知选项。
+- `muserelay.exe`（播放器）与 `mr_core.dll` 必须保留异常处理（`player.hpp` 抛异常），`muserelay.exe` 另需 `-flto -municode`；只有 `mr_style.exe` 和 `mr_refine.dll` 用 `-fno-exceptions -fno-rtti`。若改开 cmake，CMake 缓存目录须与旧生成器类型一致。
+- `-flto` 会把构建路径嵌入中间对象，导致 `muserelay.exe` 在不同输出目录重编时文件大小不变、SHA256 改变（解码 PCM 输出一致）。因此 `SHA256.txt` 一律由最终暂存二进制现算生成，写 LF 换行（避免 Git Bash `sha256sum -c` 把 `\r` 读进文件名），不要手工照抄旧哈希。其余 3 个原生目标在同一 Zig 0.14.1 下与发布版逐字节一致。
+- `package` 要求工作区干净（临时验证可加 `--allow-dirty`）。source.zip 严格等于 `git ls-files`；win-x64.zip 为跟踪运行文件（去掉 `.gitignore`、`AGENTS.md`）加上 4 个原生二进制、5 份工具链许可和 `SHA256.txt`。打包前强制核对暂存二进制的 `SHA256.txt`，拒绝音频、私谱、`score.json`、`local-*.txt` 等文件及非法路径，并用 `ZipFile.testzip()` 校验完整性。默认版本号取自 `pyproject.toml`，正式发布仍需按 AGENTS.md 核对锁文件、创建附注标签。
+- `sync-install` 只覆盖运行文件集，保留目标目录已有的 `local-python.txt`、`local-zig.txt` 和其它额外文件，不复制 `AGENTS.md`，并生成 LF `SHA256.txt`。先 `--dry-run` 看计划；正式执行可配 `--backup` 备份被替换文件，`--run-tests` 用目标目录 `local-python.txt` 指定的解释器在目标目录跑测试。从仓库根目录直接同步（不传 `--stage`）使用仓库根目录现有 4 个二进制并沿用目标已有的工具链许可。

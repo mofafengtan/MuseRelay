@@ -9,6 +9,7 @@ build/
 dist/
 *.egg-info/
 local-python.txt
+local-zig.txt
 .env
 .env.*
 *.sqlite*
