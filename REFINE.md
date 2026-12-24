@@ -1,4 +1,4 @@
-# MuseRelay 0.9.2　局部修订和原生分析
+# MuseRelay 0.9.3　局部修订和原生分析
 
 默认仅操作可信本地工程。通过 studio.py、worker、MCP 的统一接口调用。完整 Windows 版带 mr_refine.dll，无需 Rust 或 DAW。其他平台用 native/CMakeLists.txt 构建 mr_refine，复制到 refine.py 旁。独立 muserelay.exe 继续使用原来的便携谱面，不提供这些新命令。
 
