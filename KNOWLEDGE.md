@@ -14,17 +14,18 @@ general 来自工程内的通用规则，guide 始终只查这部分。personal 
 
 ## 风格参考
 
-以下工具共用请求 JSON。style-add 导入，style-match 找相似案例，style-profile 汇总，style-test 按作品留一，style-adapt 另存候选。
+以下工具共用请求 JSON。style-add 导入，style-match 找相似案例，style-diff 按权重排序输出差异明细，style-profile 汇总，style-test 按作品留一，style-adapt 另存候选。
 
     python studio.py style-add 参考.json
     python studio.py style-match 待查.json
+    python studio.py style-diff 差异.json
     python studio.py style-profile 作者.json
     python studio.py style-test 分组.json
     python studio.py style-adapt 修订.json --out 新谱.json
 
 - 参考示例为 {"work":"曲目","artist":"已核对作者","role":"lead","score":"score.json","audio":"lead.wav","start":12,"end":24,"source":"来源","tags":["快句"]}。作者未知则省略，区分创作、演唱、编曲者。音频和谱面使用同一时间轴。支持单旋律 midi、工程 score、音频 audio。音频只提供粗粒度音色特征，无法还原完整唱法。先用 extract 分离或扒谱。归档只存描述符、摘要和元数据。
 - 可选 MusicXML 导入通过 music21 解析可信的 musicxml 或 mxl，按四分音符 120 BPM 的参考时间轴处理。请求使用 musicxml 文件路径、part 从 0 计和 ensemble 布尔值。默认选该声部同起音最高音，合奏模式额外统计多声部关系。不要把参考速度当真实演奏速度。使用音频与 XML 时先校准速度与剪辑点。
-- 查询时 role 默认 lead。纯伴奏、分离主唱和混音分组处理。指定 artist、work、tag、exclude_work 限制候选。检索跳过相同指纹，跨曲验证务必加 exclude_work。逐作品取中位数，再跨作品取中位数。只提供一首曲目时状态为 single_work。多曲结果仍是候选。比较同维向量的平均绝对差并指数映射到 0–100，优先共同维度较多的记录。该数值不代表正确概率、质量或相似百分比。
+- 查询时 role 默认 lead。纯伴奏、分离主唱和混音分组处理。指定 artist、work、tag、exclude_work 限制候选。检索跳过相同指纹，跨曲验证务必加 exclude_work。逐作品取中位数，再跨作品取中位数。只提供一首曲目时状态为 single_work。多曲结果仍是候选。比较同维向量的平均绝对差并指数映射到 0–100，优先共同维度较多的记录。该数值不代表正确概率、质量或相似百分比。style-match 与 style-diff 支持 scope（voice 声部 / phrase 乐句 / section 整段）及可选自定义 weights，按加权损失降序返回 gaps 与最大偏差分量 top_bins，仅用于定位“差在哪”，不用于宣布听感优胜。
 - 对照人声时观察转音、音高线、连音与句间留白。结构按八等长区间测音符密度、占用、相对音区和力度，不能直接认定主副歌。音色按 24 kHz 单声道 50 ms 帧统计差分、过零、能量和五层 Haar 频带。合奏额外统计纵向音程、同时发声、外声部走向和 1–32 拍的节奏及音程重复。基于这些维度设计原创方案，避免复制参考旋律。分别评估结构、唱法、音色，最后再听整曲。
 - 作者示例为 {"artist":"莫扎特","role":"quartet-full"}，分组测试为 {"role":"quartet-full"}。每位作者至少两首互不重复的作品，留出整首并排除重复指纹。样本少、近似平分或跨乐章失败时不作作者归属判断。
 - 修订示例为 {"score":"原谱.json","role":"lead","work":"参考曲","strength":0.5}。只输出候选，默认不动字序、旋律、节奏和角色。演唱参考调整力度轮廓及已有音分曲线，无表情的曲谱参考仅按密度引导力度。单项变化限幅 20%。不会克隆嗓音或自动重写和声与段落。候选必须重新渲染并等响试听。结果不自动加入偏好。

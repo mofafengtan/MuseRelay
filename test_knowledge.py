@@ -2,7 +2,7 @@ import json,os,tempfile,unittest,sys,subprocess
 from pathlib import Path
 from unittest.mock import patch
 from experience import learn,recall,forget,delta
-from style import save,match,profile,adapt,benchmark
+from style import save,match,profile,adapt,benchmark,rank_gaps,diagnose
 from project import dump,read_json
 
 class Archive(unittest.TestCase):
@@ -67,3 +67,32 @@ class Archive(unittest.TestCase):
         self.assertEqual(adapt(req,dest)['status'],'unconfirmed')
         self.assertEqual([x[:3] for x in read_json(src)['lead']],[x[:3] for x in read_json(dest)['lead']])
         with self.assertRaises(FileExistsError):adapt(req,dest)
+
+    def test_weighted_gap_ranking_and_scopes(self):
+        # Same raw diff on phrasing (voice/phrase heavy) vs structure (section heavy)
+        base={'phrasing':[0.2,0.2,0.2,0.2,0.2],'structure':[0.2]*8}
+        ref={'phrasing':[0.4,0.2,0.2,0.2,0.2],'structure':[0.42]+[0.2]*7}
+        voice_diag=rank_gaps(base,ref,scope='voice')
+        section_diag=rank_gaps(base,ref,scope='section')
+        self.assertEqual(voice_diag['gaps'][0]['dimension'],'phrasing')
+        self.assertEqual(section_diag['gaps'][0]['dimension'],'structure')
+        self.assertEqual(voice_diag['gaps'][0]['top_bins'][0]['index'],0)
+        self.assertLess(voice_diag['gaps'][0]['top_bins'][0]['delta'],0)
+        self.assertIn('不代表听感优胜',voice_diag['note'])
+        with self.assertRaises(ValueError):rank_gaps(base,ref,scope='unknown')
+        with self.assertRaises(ValueError):rank_gaps(base,ref,weights={'phrasing':-1})
+
+    def test_style_diff_and_match_gaps(self):
+        self.prepare()
+        hits=match(dict(score=str(self.root/'0.json'),exclude_work='1',scope='phrase'))
+        self.assertTrue(hits[0]['gaps'])
+        self.assertEqual(hits[0]['scope'],'phrase')
+        losses=[g['weighted_loss'] for g in hits[0]['gaps']]
+        self.assertEqual(losses,sorted(losses,reverse=True))
+        diag=diagnose(dict(score=str(self.root/'0.json'),artist='B',scope='section'))
+        self.assertEqual(diag['status'],'diagnostic_only')
+        self.assertEqual(diag['scope'],'section')
+        self.assertEqual(diag['references'],['2','3'])
+        inline=diagnose(dict(score=str(self.root/'0.json'),reference=dict(score=str(self.root/'3.json')),scope='voice'))
+        self.assertEqual(inline['references'],['inline_reference'])
+        self.assertTrue(inline['gaps'])

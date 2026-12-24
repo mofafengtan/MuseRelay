@@ -13,6 +13,7 @@ COMMANDS={
     'style-test': ('按曲目留一检验作者检索',('request',),(),()),
     'style-add': ('保存原生风格特征',('request',),(),()),
     'style-match': ('检索相似作品或乐句',('request',),(),()),
+    'style-diff': ('按声部/乐句/整段权重排序输出风格差异明细',('request',),(),()),
     'style-profile': ('汇总指定作者或作品的多个参考',('request',),(),()),
     'style-adapt': ('按参考生成独立演唱候选谱',('request',),('out',),()),
     'compile-native': ('将采样干声谱面编译为独立渲染工程',('score',),('out',),()),
@@ -29,6 +30,7 @@ COMMANDS={
     'transcribe': ('识别单旋律并导出 MIDI',('audio',),('out',),()),
     'bank-info': ('读取经典音源索引',('bank',),('out',),()),
     'review': ('读取导出目录的工程与检测报告，返回风险和建议',('folder',),(),()),
+    'judge': ('前后对照判决底稿与候选的技术改善、保护项与响度复核',('request',),(),()),
 }
 ARRAYS={'lock','sample','scores'}
 
@@ -77,7 +79,7 @@ def call(name,arguments):
         import style
         r=read_json(a['request'])
         if name=='style-adapt':return style.adapt(r,a['out'])
-        return {'style-test':style.benchmark,'style-match':style.match,'style-profile':style.profile,'style-add':style.save}[name](r)
+        return {'style-test':style.benchmark,'style-match':style.match,'style-diff':style.diagnose,'style-profile':style.profile,'style-add':style.save}[name](r)
     if name=='compile-native':
         from compile_song import compile_song
         return compile_song(a['score'],a['out'])
@@ -94,6 +96,9 @@ def call(name,arguments):
         from evaluation import review
         folder=Path(a['folder'])
         return review(load(folder/'score.json'),read_json(folder/'qc.json'))
+    if name=='judge':
+        from evaluation import judge_folders
+        return judge_folders(read_json(a['request']))
     if name=='bank-info':
         from classic import index
         rows=index(Path(a['bank']))

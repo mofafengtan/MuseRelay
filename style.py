@@ -75,12 +75,62 @@ def save(r):
     body.update(desc)
     return dict(store('style',body),notes=desc['notes'],dimensions=list(desc['features']))
 
+SCALES={'rhythm':4,'structure':4,'phrasing':5,'melody':6,'timbre':6,'contour':5,'movement':6,'harmony':10,'texture':6,'motif':6,'motion':6}
+WEIGHT_PRESETS={
+    'voice':{'phrasing':1.5,'contour':1.3,'melody':1.2,'timbre':1.2,'rhythm':1.0,'structure':0.8,'movement':0.8,'harmony':0.6,'texture':0.6,'motif':0.7,'motion':0.6},
+    'phrase':{'phrasing':1.6,'melody':1.4,'rhythm':1.3,'contour':1.2,'timbre':1.0,'movement':1.0,'structure':0.5,'motif':0.8,'harmony':0.7,'texture':0.6,'motion':0.8},
+    'section':{'structure':1.6,'motif':1.4,'contour':1.3,'rhythm':1.2,'texture':1.2,'harmony':1.2,'motion':1.0,'melody':1.0,'phrasing':0.9,'timbre':0.9,'movement':0.8},
+}
+DIAGNOSTIC_NOTE='相似度与差异损失仅用于定位特征差距，不代表听感优胜'
+
+def resolve_weights(scope='voice',weights=None):
+    if scope not in WEIGHT_PRESETS:
+        raise ValueError(f'未知权重范围: {scope}（可选 voice / phrase / section）')
+    resolved=dict(WEIGHT_PRESETS[scope])
+    if weights is not None:
+        if not isinstance(weights,dict):raise ValueError('weights 须为 JSON 对象')
+        for k,v in weights.items():
+            if k not in SCALES:raise ValueError(f'未知特征维度: {k}')
+            if isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0:
+                raise ValueError(f'维度权重须为非负有限数值: {k}')
+            resolved[k]=float(v)
+    return resolved
+
 def compare(x,y):
     stats={}
     for k in sorted(x.keys()&y.keys()):
-        scale={'rhythm':4,'structure':4,'phrasing':5,'melody':6,'timbre':6,'contour':5,'movement':6,'harmony':10,'texture':6,'motif':6,'motion':6}[k]
-        stats[k]=round(100*math.exp(-scale*sum(abs(a-b) for a,b in zip(x[k],y[k]))/len(x[k])),3)
+        stats[k]=round(100*math.exp(-SCALES[k]*sum(abs(a-b) for a,b in zip(x[k],y[k]))/len(x[k])),3)
     return stats
+
+def rank_gaps(x,y,scope='voice',weights=None,top_bins=3):
+    """Rank shared feature dimensions by weighted loss and pinpoint largest bin deltas."""
+    resolved=resolve_weights(scope,weights)
+    shared=sorted(x.keys()&y.keys())
+    if not shared:raise ValueError('没有可比较的共同特征')
+    dimensions={}
+    gaps=[]
+    for k in shared:
+        xv,yv=x[k],y[k]
+        mad=sum(abs(a-b) for a,b in zip(xv,yv))/len(xv)
+        score=round(100*math.exp(-SCALES[k]*mad),3)
+        loss=round(100.0-score,3)
+        w=resolved[k]
+        wloss=round(w*loss,3)
+        dimensions[k]=score
+        diffs=sorted(((abs(a-b),i,a,b) for i,(a,b) in enumerate(zip(xv,yv)) if abs(a-b)>1e-9),
+                     key=lambda item:(-item[0],item[1]))
+        bins=[dict(index=i,query=round(a,4),reference=round(b,4),delta=round(a-b,4))
+              for _,i,a,b in diffs[:top_bins]]
+        gaps.append(dict(dimension=k,weight=w,score=score,loss=loss,weighted_loss=wloss,
+                         mean_abs_diff=round(mad,4),top_bins=bins))
+    gaps.sort(key=lambda g:(-g['weighted_loss'],-g['loss'],g['dimension']))
+    wsum=sum(resolved[k] for k in shared)
+    sim=round(sum(dimensions.values())/len(dimensions),2)
+    wsim=round(sum(resolved[k]*dimensions[k] for k in shared)/wsum,2) if wsum>0 else sim
+    return dict(scope=scope,weights={k:resolved[k] for k in shared},dimensions=dimensions,
+                similarity=sim,weighted_similarity=wsim,
+                total_weighted_loss=round(sum(g['weighted_loss'] for g in gaps),3),
+                gaps=gaps,missing_dimensions=sorted(x.keys()^y.keys()),note=DIAGNOSTIC_NOTE)
 
 def dossier(r):
     if not location().exists():return []
@@ -93,15 +143,35 @@ def dossier(r):
 
 def match(r):
     query=features(r)
+    scope=r.get('scope','voice')
+    weights=r.get('weights')
+    use_weighted='scope' in r or 'weights' in r
     hits=[]
     for record in dossier(r):
         if record['fingerprint']==query['fingerprint']:continue
-        scores=compare(query['features'],record['features'])
-        if not scores:continue
+        if not (query['features'].keys()&record['features'].keys()):continue
+        diag=rank_gaps(query['features'],record['features'],scope=scope,weights=weights)
         hits.append(dict(id=record['id'],work=record['work'],artist=record.get('artist'),
                          role=record['role'],start=record.get('start',0),end=record.get('end'),
-                         dimensions=scores,similarity=round(sum(scores.values())/len(scores),2)))
-    return sorted(hits,key=lambda h:(-len(h['dimensions']),-h['similarity'],h['id']))[:5]
+                         scope=diag['scope'],dimensions=diag['dimensions'],
+                         similarity=diag['similarity'],weighted_similarity=diag['weighted_similarity'],
+                         gaps=diag['gaps']))
+    key_name='weighted_similarity' if use_weighted else 'similarity'
+    return sorted(hits,key=lambda h:(-len(h['dimensions']),-h[key_name],h['id']))[:5]
+
+def diagnose(r):
+    """Compare target against an inline reference or archived artist/work profile and rank weighted gaps."""
+    query=features(r)
+    if 'reference' in r:
+        if not isinstance(r['reference'],dict):raise ValueError('reference 须为特征请求对象')
+        ref_features=features(r['reference'])['features']
+        refs=['inline_reference']
+    else:
+        ref=profile(r)
+        ref_features=ref['features']
+        refs=ref['works']
+    diag=rank_gaps(query['features'],ref_features,scope=r.get('scope','voice'),weights=r.get('weights'))
+    return dict(status='diagnostic_only',references=refs,**diag)
 
 def aggregate(records):
     return {k:[median(row) for row in zip(*(a['features'][k] for a in records if k in a['features']))]

@@ -25,6 +25,14 @@
 
 后两项 rounds 默认 3，范围 1–12，seed 默认 17。均只调音符力度，不自动改音高、采样、时间或音色。按次回调真实渲染，长谱成本较高。输出 lead.wav、lead.mid、score.json、qc.json 和 refine.json，记录每次分贝调整、误差或拒绝原因。没有更好结果时返回 baseline。pending 仅表示技术候选，不写个人库。核对词义、发音、前后衔接并实际试听，禁止把误差降低当作认可。
 
+## 前后对照判决
+
+    python studio.py judge request.json
+
+    {"baseline":"底稿目录","candidate":"候选目录","goal":{"metric":"flags","direction":"lower"},"loudness":{"section":"lead","peak_limit_dbfs":-0.5}}
+
+比较底稿与候选的 score.json / qc.json（以及可选的 baseline_metrics / candidate_metrics 自定义读数）。只有主目标改善、保护项无退化（默认保护 flags、unused_samples 及各区段 full_scale_samples）、必要读数齐全且响度恢复后不超峰值/目标仍成立，才返回 verdict=technical_candidate；缺读数返回 incomplete，其余返回 revert 并保留 rollback_to 指向底稿。技术候选仍需人工复听，unchecked 始终包含主观听感与个人偏好。
+
 ## 无写入分析
 
     python studio.py music-lab request.json
