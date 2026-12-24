@@ -1,19 +1,33 @@
-"""Optional external diffusion music backend (Lyria 4 via Gemini Interactions API v1beta)."""
+"""Optional diffusion music backends: Lyria 4 (cloud), ACE-Step 1.5 (local ComfyUI), MiniMax-Music3 (LAN HTTP)."""
 import base64
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from project import dump
 
 DEFAULT_MODEL = 'lyria-4'
-SUPPORTED_MODELS = ('lyria-4', 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview')
+LYRIA_MODELS = ('lyria-4', 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview')
+LOCAL_BACKENDS = ('ace-step-1.5', 'minimax-music3')
+BACKEND_ALIASES = {
+    'acestep': 'ace-step-1.5',
+    'ace-step': 'ace-step-1.5',
+    'comfyui-ace-step-1.5': 'ace-step-1.5',
+    'minimax': 'minimax-music3',
+    'minimax-music-3': 'minimax-music3',
+}
+SUPPORTED_MODELS = LYRIA_MODELS + LOCAL_BACKENDS
 API_VERSION = 'v1beta'
 REST_ENDPOINT = f'https://generativelanguage.googleapis.com/{API_VERSION}/interactions'
+DEFAULT_COMFYUI_URL = 'http://127.0.0.1:8188'
+DEFAULT_MINIMAX_URL = 'http://192.168.3.13:8002'
+DEFAULT_ACE_CHECKPOINT = 'ace_step_1.5_turbo_aio.safetensors'
 DEFAULT_TIMEOUT_S = 300
 KEY_FILE = 'local-gemini-key.txt'
 AUDIO_MIME_MAP = {
@@ -24,16 +38,30 @@ AUDIO_MIME_MAP = {
 FORMAT_TO_MIME = {
     'wav': 'audio/wav',
     'mp3': 'audio/mp3',
+    'flac': 'audio/flac',
     'audio/wav': 'audio/wav',
     'audio/mp3': 'audio/mp3',
+    'audio/flac': 'audio/flac',
 }
 MIME_TO_EXT = {
     'audio/wav': '.wav',
     'audio/x-wav': '.wav',
     'audio/mp3': '.mp3',
     'audio/mpeg': '.mp3',
+    'audio/flac': '.flac',
+    'audio/x-flac': '.flac',
     'audio/ogg_opus': '.ogg',
 }
+
+
+def _direct_opener():
+    # Bypass system HTTP proxies for local/LAN servers (e.g. 127.0.0.1:8188, 192.168.x.x).
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _normalize_backend(request):
+    raw = str(request.get('model') or request.get('backend') or DEFAULT_MODEL).strip()
+    return BACKEND_ALIASES.get(raw.lower(), raw)
 
 
 def _read_key_file(path):
@@ -61,27 +89,158 @@ def find_api_key(env=None, search_dirs=None):
     return None, None
 
 
-def status(env=None, search_dirs=None):
+def _probe_http(url, timeout=1.0):
+    try:
+        req = urllib.request.Request(url, method='GET')
+        with _direct_opener().open(req, timeout=timeout) as r:
+            return 200 <= r.status < 400
+    except Exception:
+        return False
+
+
+def status(env=None, search_dirs=None, probe_local=False):
     """Report optional diffusion backend readiness without exposing secrets."""
+    env = os.environ if env is None else env
     key, source = find_api_key(env=env, search_dirs=search_dirs)
     sdk = bool(importlib.util.find_spec('google.genai'))
-    return dict(
+    comfy_url = (env.get('MUSERELAY_COMFYUI_URL') or DEFAULT_COMFYUI_URL).rstrip('/')
+    minimax_url = (env.get('MUSERELAY_MINIMAX_URL') or DEFAULT_MINIMAX_URL).rstrip('/')
+    info = dict(
         default_model=DEFAULT_MODEL,
+        supported_models=list(SUPPORTED_MODELS),
         sdk_installed=sdk,
         api_key_configured=bool(key),
         api_key_source=source,
         transport='google-genai' if sdk else 'urllib-rest',
         api_version=API_VERSION,
+        comfyui_url=comfy_url,
+        minimax_url=minimax_url,
+    )
+    if probe_local:
+        info['comfyui_online'] = _probe_http(f'{comfy_url}/system_stats')
+        info['minimax_online'] = _probe_http(f'{minimax_url}/health')
+    return info
+
+
+def build_ace_workflow(request):
+    """Build native ComfyUI API prompt graph for ACE-Step 1.5 Turbo AIO checkpoint."""
+    prompt = str(request.get('prompt') or '').strip()
+    lyrics = str(request.get('lyrics') or '').strip()
+    if not prompt and not lyrics:
+        raise ValueError('ace-step-1.5 请求必须提供 prompt 或 lyrics')
+    duration = float(request.get('duration', 30.0))
+    if not (2.0 <= duration <= 600.0):
+        raise ValueError('duration 范围须在 2 至 600 秒')
+    bpm = int(request.get('bpm', 120))
+    if not (10 <= bpm <= 300):
+        raise ValueError('bpm 范围须在 10 至 300')
+    seed = int(request.get('seed', 42))
+    steps = int(request.get('steps', 8))
+    cfg = float(request.get('cfg', 1.0))
+    shift = float(request.get('shift', 3.0))
+    language = str(request.get('language', 'zh'))
+    keyscale = str(request.get('keyscale', 'C major'))
+    timesig = str(request.get('timesignature', '4'))
+    ckpt = str(request.get('checkpoint', DEFAULT_ACE_CHECKPOINT))
+    fmt = str(request.get('format', 'flac')).lower()
+    if fmt not in ('flac', 'mp3', 'wav'):
+        raise ValueError('ace-step-1.5 输出格式支持 flac / mp3 / wav')
+    prefix = str(request.get('filename_prefix', 'muserelay/ace15'))
+    save_node = (
+        dict(class_type='SaveAudioMP3', inputs=dict(audio=['7', 0], filename_prefix=prefix, quality='320k'))
+        if fmt == 'mp3'
+        else dict(class_type='SaveAudio', inputs=dict(audio=['7', 0], filename_prefix=prefix))
+    )
+    return {
+        '1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': ckpt}},
+        '2': {'class_type': 'ModelSamplingAuraFlow', 'inputs': {'model': ['1', 0], 'shift': shift}},
+        '3': {
+            'class_type': 'TextEncodeAceStepAudio1.5',
+            'inputs': {
+                'clip': ['1', 1],
+                'tags': prompt,
+                'lyrics': lyrics,
+                'seed': seed,
+                'bpm': bpm,
+                'duration': duration,
+                'timesignature': timesig,
+                'language': language,
+                'keyscale': keyscale,
+                'generate_audio_codes': bool(request.get('generate_audio_codes', True)),
+                'cfg_scale': float(request.get('lm_cfg_scale', 2.0)),
+                'temperature': float(request.get('temperature', 0.85)),
+                'top_p': float(request.get('top_p', 0.9)),
+                'top_k': int(request.get('top_k', 0)),
+                'min_p': float(request.get('min_p', 0.0)),
+            },
+        },
+        '4': {'class_type': 'ConditioningZeroOut', 'inputs': {'conditioning': ['3', 0]}},
+        '5': {'class_type': 'EmptyAceStep1.5LatentAudio', 'inputs': {'seconds': duration, 'batch_size': 1}},
+        '6': {
+            'class_type': 'KSampler',
+            'inputs': {
+                'model': ['2', 0],
+                'positive': ['3', 0],
+                'negative': ['4', 0],
+                'latent_image': ['5', 0],
+                'seed': seed,
+                'steps': steps,
+                'cfg': cfg,
+                'sampler_name': str(request.get('sampler_name', 'euler')),
+                'scheduler': str(request.get('scheduler', 'simple')),
+                'denoise': 1.0,
+            },
+        },
+        '7': {'class_type': 'VAEDecodeAudio', 'inputs': {'samples': ['6', 0], 'vae': ['1', 2]}},
+        '8': save_node,
+    }
+
+
+def build_minimax_payload(request):
+    """Build JSON payload for LAN/local MiniMax-Music3 HTTP serving endpoint."""
+    prompt = str(request.get('prompt') or request.get('instructions') or '').strip()
+    lyrics = str(request.get('lyrics') or '').strip()
+    if not prompt and not lyrics:
+        raise ValueError('minimax-music3 请求必须提供 prompt/instructions 或 lyrics')
+    duration = float(request.get('duration', 30.0))
+    if not (2.0 <= duration <= 300.0):
+        raise ValueError('minimax-music3 duration 范围须在 2 至 300 秒')
+    return dict(
+        model='MiniMaxAI/MiniMax-Music3',
+        instructions=prompt,
+        lyrics=lyrics or '[Instrumental]',
+        duration=duration,
+        guidance_scale=float(request.get('guidance_scale', 1.7)),
+        seed=int(request.get('seed', 42)),
+        format=str(request.get('format', 'wav')).lower(),
     )
 
 
 def build_payload(request):
-    """Validate request JSON and build a v1beta Interactions API body for Lyria 4."""
+    """Validate request JSON and build backend-specific payload (Lyria 4, ACE-Step 1.5, MiniMax-Music3)."""
     if not isinstance(request, dict):
         raise ValueError('diffuse 请求须为 JSON 对象')
-    model = str(request.get('model') or request.get('backend') or DEFAULT_MODEL).strip()
+    model = _normalize_backend(request)
     if model not in SUPPORTED_MODELS:
         raise ValueError(f'不支持的扩散模型: {model}（可选 {", ".join(SUPPORTED_MODELS)}）')
+    timeout_s = float(request.get('timeout_s', DEFAULT_TIMEOUT_S))
+    if not (5.0 <= timeout_s <= 1200.0):
+        raise ValueError('timeout_s 范围须在 5 至 1200 秒')
+
+    if model == 'ace-step-1.5':
+        endpoint = str(request.get('endpoint') or os.environ.get('MUSERELAY_COMFYUI_URL') or DEFAULT_COMFYUI_URL).rstrip('/')
+        wf = build_ace_workflow(request)
+        fmt = str(request.get('format', 'flac')).lower()
+        return dict(model=model, prompt=wf), dict(timeout_s=timeout_s, endpoint=endpoint, output_mime=FORMAT_TO_MIME.get(fmt, 'audio/flac'), reference=None)
+
+    if model == 'minimax-music3':
+        endpoint = str(request.get('endpoint') or os.environ.get('MUSERELAY_MINIMAX_URL') or DEFAULT_MINIMAX_URL).rstrip('/')
+        body = build_minimax_payload(request)
+        fmt = body['format']
+        if fmt not in ('wav', 'mp3'):
+            raise ValueError('minimax-music3 输出格式支持 wav / mp3')
+        return body, dict(timeout_s=timeout_s, endpoint=endpoint, output_mime=FORMAT_TO_MIME[fmt], reference=None)
+
     prompt = str(request.get('prompt') or '').strip()
     lyrics = str(request.get('lyrics') or '').strip()
     if not prompt and not lyrics:
@@ -89,13 +248,9 @@ def build_payload(request):
     full_text = prompt if not lyrics else (f'{prompt}\n\nLyrics:\n{lyrics}' if prompt else f'Lyrics:\n{lyrics}')
 
     fmt_raw = str(request.get('format', 'wav')).strip().lower()
-    if fmt_raw not in FORMAT_TO_MIME:
+    if fmt_raw not in ('wav', 'mp3', 'audio/wav', 'audio/mp3'):
         raise ValueError(f'不支持的输出格式: {fmt_raw}（可选 wav / mp3）')
     out_mime = FORMAT_TO_MIME[fmt_raw]
-
-    timeout_s = float(request.get('timeout_s', DEFAULT_TIMEOUT_S))
-    if not (5.0 <= timeout_s <= 900.0):
-        raise ValueError('timeout_s 范围须在 5 至 900 秒')
 
     ref_path = request.get('reference_audio')
     parts = [dict(type='text', text=full_text)]
@@ -127,7 +282,7 @@ def build_payload(request):
             raise ValueError('seed 须为非负整数')
         body['generation_config'] = dict(seed=seed)
 
-    return body, dict(timeout_s=timeout_s, output_mime=out_mime, reference=ref_meta)
+    return body, dict(timeout_s=timeout_s, endpoint=REST_ENDPOINT, output_mime=out_mime, reference=ref_meta)
 
 
 def _extract_result(resp):
@@ -214,8 +369,109 @@ def _call_rest(api_key, body, timeout_s):
         raise RuntimeError(f'Lyria REST 请求失败 HTTP {exc.code}: {detail}') from exc
 
 
+def _call_comfyui(endpoint, workflow, timeout_s):
+    opener = _direct_opener()
+    req = urllib.request.Request(
+        f'{endpoint}/prompt',
+        data=json.dumps({'prompt': workflow}).encode('utf-8'),
+        headers={'Content-Type': 'application/json'},
+        method='POST',
+    )
+    try:
+        with opener.open(req, timeout=30) as resp:
+            queued = json.loads(resp.read().decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode('utf-8', errors='replace')[:500]
+        raise RuntimeError(f'ComfyUI /prompt 失败 HTTP {exc.code}: {detail}') from exc
+    prompt_id = queued.get('prompt_id')
+    if not prompt_id:
+        raise RuntimeError(f'ComfyUI 未返回 prompt_id: {queued}')
+
+    deadline = time.monotonic() + timeout_s
+    audio_info = None
+    while time.monotonic() < deadline:
+        with opener.open(f'{endpoint}/history/{prompt_id}', timeout=15) as resp:
+            hist = json.loads(resp.read().decode('utf-8'))
+        item = hist.get(prompt_id)
+        if item:
+            st = item.get('status', {})
+            if st.get('status_str') == 'error':
+                raise RuntimeError(f'ComfyUI 执行失败: {st}')
+            for out_node in item.get('outputs', {}).values():
+                audios = out_node.get('audio') or out_node.get('audios')
+                if audios:
+                    audio_info = audios[0]
+                    break
+            if audio_info:
+                break
+        time.sleep(0.5)
+    if not audio_info:
+        raise RuntimeError(f'ComfyUI 等待超时（>{timeout_s}s）或未产出音频（prompt_id={prompt_id}）')
+
+    query = urllib.parse.urlencode({
+        'filename': audio_info['filename'],
+        'subfolder': audio_info.get('subfolder', ''),
+        'type': audio_info.get('type', 'output'),
+    })
+    with opener.open(f'{endpoint}/view?{query}', timeout=60) as resp:
+        audio_bytes = resp.read()
+    ext = Path(audio_info['filename']).suffix.lower() or '.flac'
+    mime = {'.wav': 'audio/wav', '.mp3': 'audio/mp3', '.flac': 'audio/flac'}.get(ext, 'audio/flac')
+    return dict(
+        interaction_id=prompt_id,
+        status='completed',
+        output_text=None,
+        mime_type=mime,
+        sample_rate=48000,
+        channels=2,
+        audio_bytes=audio_bytes,
+    )
+
+
+def _call_minimax_http(endpoint, body, timeout_s):
+    opener = _direct_opener()
+    req = urllib.request.Request(
+        f'{endpoint}/generate',
+        data=json.dumps(body, ensure_ascii=False).encode('utf-8'),
+        headers={'Content-Type': 'application/json'},
+        method='POST',
+    )
+    try:
+        with opener.open(req, timeout=timeout_s) as resp:
+            ctype = (resp.headers.get('Content-Type') or '').lower()
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode('utf-8', errors='replace')[:500]
+        raise RuntimeError(f'MiniMax-Music3 服务请求失败 HTTP {exc.code}: {detail}') from exc
+    if 'application/json' in ctype:
+        data = json.loads(raw.decode('utf-8'))
+        b64 = data.get('audio_base64') or (data.get('output_audio') or {}).get('data')
+        if not b64:
+            raise RuntimeError(f'MiniMax-Music3 响应缺少音频数据: {data}')
+        return dict(
+            interaction_id=data.get('id'),
+            status=data.get('status', 'completed'),
+            output_text=data.get('output_text'),
+            mime_type=data.get('mime_type', 'audio/wav'),
+            sample_rate=data.get('sample_rate', 44100),
+            channels=data.get('channels', 2),
+            audio_bytes=base64.b64decode(b64),
+        )
+    mime = 'audio/mp3' if 'mpeg' in ctype or 'mp3' in ctype else 'audio/wav'
+    return dict(
+        interaction_id=None,
+        status='completed',
+        output_text=None,
+        mime_type=mime,
+        sample_rate=44100,
+        channels=2,
+        audio_bytes=raw,
+    )
+
+
 def generate(request, out, transport=None):
-    """Generate or multi-turn edit an audio asset via Lyria 4 and save provenance to out/."""
+    """Generate or multi-turn edit an audio asset via Lyria 4, local ComfyUI ACE-Step 1.5, or LAN MiniMax-Music3."""
+    model = _normalize_backend(request)
     body, meta = build_payload(request)
     st = status()
     if request.get('dry_run', False):
@@ -227,9 +483,9 @@ def generate(request, out, transport=None):
             ]
         return dict(
             dry_run=True,
-            ready=st['api_key_configured'],
+            ready=(True if model in LOCAL_BACKENDS else st['api_key_configured']),
             backend_status=st,
-            endpoint=REST_ENDPOINT,
+            endpoint=meta['endpoint'],
             timeout_s=meta['timeout_s'],
             request_preview=redacted,
             reference=meta['reference'],
@@ -240,21 +496,29 @@ def generate(request, out, transport=None):
     if out_dir.exists():
         raise FileExistsError(out_dir)
 
-    api_key, key_source = find_api_key()
-    if not api_key:
-        raise RuntimeError(
-            f'未找到 Gemini API Key：请设置环境变量 GEMINI_API_KEY / GOOGLE_API_KEY，或在技能目录创建被忽略的 {KEY_FILE}（Lyria 4 需付费层 Key）'
-        )
-
-    chosen = transport or st['transport']
-    if chosen == 'google-genai':
-        raw_resp = _call_sdk(api_key, body, meta['timeout_s'])
-    elif chosen == 'urllib-rest':
-        raw_resp = _call_rest(api_key, body, meta['timeout_s'])
+    if model == 'ace-step-1.5':
+        chosen = 'comfyui-http'
+        key_source = None
+        parsed = _call_comfyui(meta['endpoint'], body['prompt'], meta['timeout_s'])
+    elif model == 'minimax-music3':
+        chosen = 'minimax-http'
+        key_source = None
+        parsed = _call_minimax_http(meta['endpoint'], body, meta['timeout_s'])
     else:
-        raise ValueError(f'未知传输方式: {chosen}')
+        api_key, key_source = find_api_key()
+        if not api_key:
+            raise RuntimeError(
+                f'未找到 Gemini API Key：请设置环境变量 GEMINI_API_KEY / GOOGLE_API_KEY，或在技能目录创建被忽略的 {KEY_FILE}（Lyria 4 需付费层 Key）'
+            )
+        chosen = transport or st['transport']
+        if chosen == 'google-genai':
+            raw_resp = _call_sdk(api_key, body, meta['timeout_s'])
+        elif chosen == 'urllib-rest':
+            raw_resp = _call_rest(api_key, body, meta['timeout_s'])
+        else:
+            raise ValueError(f'未知传输方式: {chosen}')
+        parsed = _extract_result(raw_resp)
 
-    parsed = _extract_result(raw_resp)
     ext = MIME_TO_EXT.get(str(parsed['mime_type']).lower(), '.wav' if 'wav' in meta['output_mime'] else '.mp3')
     out_dir.mkdir(parents=True, exist_ok=False)
     audio_path = out_dir / f'generated{ext}'
@@ -262,10 +526,11 @@ def generate(request, out, transport=None):
     sha = hashlib.sha256(parsed['audio_bytes']).hexdigest()
 
     record = dict(
-        provenance='external_diffusion_asset',
+        provenance='local_diffusion_asset' if model in LOCAL_BACKENDS else 'external_diffusion_asset',
         editable_score=False,
-        model=body['model'],
-        api_version=API_VERSION,
+        model=model,
+        api_version=('comfyui' if model == 'ace-step-1.5' else ('minimax-http' if model == 'minimax-music3' else API_VERSION)),
+        endpoint=meta['endpoint'],
         transport=chosen,
         key_source=key_source,
         interaction_id=parsed['interaction_id'],

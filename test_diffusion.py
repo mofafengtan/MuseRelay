@@ -121,6 +121,45 @@ class DiffusionLyria4Tests(unittest.TestCase):
             code = f"import api,sys;r=api.call('diffuse',{{'request':{str(req)!r},'out':{str(out)!r}}});assert r['dry_run'];assert not {{'numpy','scipy','onnxruntime'}} & set(sys.modules)"
             subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent, check=True)
 
+    def test_local_ace_step_and_minimax_backends_dry_run_and_mocked(self):
+        fake_flac = b'fLaCmockaudio'
+        fake_wav = b'RIFF\x24\x00\x00\x00WAVEfmt mock'
+        with tempfile.TemporaryDirectory() as td:
+            out_ace = Path(td) / 'ace_take'
+            dry = diffusion.generate(
+                dict(backend='ace-step-1.5', prompt='city pop 118 bpm', lyrics='[Verse]\n夜风', duration=20, dry_run=True),
+                out_ace,
+            )
+            self.assertTrue(dry['dry_run'])
+            self.assertTrue(dry['ready'])
+            self.assertEqual(dry['request_preview']['prompt']['3']['class_type'], 'TextEncodeAceStepAudio1.5')
+            self.assertFalse(out_ace.exists())
+
+            with patch.object(diffusion, '_call_comfyui', return_value=dict(
+                interaction_id='comfy_01', status='completed', output_text=None,
+                mime_type='audio/flac', sample_rate=48000, channels=2, audio_bytes=fake_flac,
+            )):
+                res_ace = diffusion.generate(
+                    dict(backend='acestep', prompt='city pop 118 bpm', duration=20),
+                    out_ace,
+                )
+            self.assertEqual(res_ace['provenance'], 'local_diffusion_asset')
+            self.assertEqual(res_ace['audio_file'], 'generated.flac')
+            self.assertEqual((out_ace / 'generated.flac').read_bytes(), fake_flac)
+
+            out_mm = Path(td) / 'mm_take'
+            with patch.object(diffusion, '_call_minimax_http', return_value=dict(
+                interaction_id='mm_01', status='completed', output_text=None,
+                mime_type='audio/wav', sample_rate=44100, channels=2, audio_bytes=fake_wav,
+            )):
+                res_mm = diffusion.generate(
+                    dict(backend='minimax', prompt='indie rock 132 bpm', lyrics='[Chorus]\nRun', duration=25),
+                    out_mm,
+                )
+            self.assertEqual(res_mm['model'], 'minimax-music3')
+            self.assertEqual(res_mm['audio_file'], 'generated.wav')
+            self.assertEqual((out_mm / 'generated.wav').read_bytes(), fake_wav)
+
 
 if __name__ == '__main__':
     unittest.main()
