@@ -17,9 +17,10 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 
 默认通过 studio.py 的 CLI 完成任务。评审直接由主模型承担（不引入独立打分模型）：先用 guide 匹配意图，修改前可用 preview-revise 校验底稿摘要并预演事件级影响与保护区，制作后用 review 与 judge（前后对照判决主目标、保护项、缺读数与响度恢复）及 music-lab（含按真实小节的 form 曲式分析）结合实听判断，必要时另存修订。遇到多轮交互、程序调用或宿主对接，读 [调用与工程约定](INTERFACES.md)。可选 worker 按需启动。无需 MCP 服务。跨版本保留 format 1 谱面。对话中只给用户有用的结果。
 
-## 可选扩散生成（Lyria 4 / ACE-Step 1.5 / MiniMax-Music3）
+## 可选扩散生成（Lyria 4 / MiniMax 云端 / ACE-Step 1.5 / 局域网 MiniMax）
 
 需要扩散模型快速生成伴奏小样、灵感原型或进行多轮编曲改稿时，可用 `python studio.py diffuse 请求.json --out 新目录`：
+- **MiniMax 官方云端 API**（`backend: "minimax-cloud"` 或 `model: "music-3.0"` / `music-2.6` / `music-2.5` / `music-cover`）：默认走国内 `https://api.minimaxi.com/v1/music_generation`（设 `region: "intl"` 切国际站 `api.minimax.io`），支持 `hex` 内联与 `url` 下载；Key 从环境变量 `MINIMAX_API_KEY` 或被忽略的 `local-minimax-key.txt` 读取。
 - **本地 ACE-Step 1.5**（`backend: "ace-step-1.5"`）：直连本机 ComfyUI REST API（默认 `http://127.0.0.1:8188`，可用 `MUSERELAY_COMFYUI_URL` 覆盖，零 API 费用，完全离线）。
 - **局域网 MiniMax-Music3**（`backend: "minimax-music3"`）：直连远端/局域网 HTTP 推理服务（默认 `http://192.168.3.13:8002`，可用 `MUSERELAY_MINIMAX_URL` 覆盖）。
 - **云端 Lyria 4**（默认 `lyria-4`）：走 Gemini Interactions API `v1beta`，支持 `previous_interaction_id` 多轮修订与 `dry_run` 预检。API Key 从环境变量 `GEMINI_API_KEY` / `GOOGLE_API_KEY` 或被忽略的 `local-gemini-key.txt` 读取，严禁入库或进发布包；上传本地参考音频（仅限纯器乐）须显式设置 `confirm_upload=true`。

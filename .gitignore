@@ -11,6 +11,7 @@ dist/
 local-python.txt
 local-zig.txt
 local-gemini-key.txt
+local-minimax-key.txt
 .env
 .env.*
 *.sqlite*

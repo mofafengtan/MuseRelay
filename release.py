@@ -20,8 +20,8 @@ TOOLCHAIN_NOTICES = {
     'lib/libcxxabi/LICENSE.TXT': 'libcxxabi.txt',
     'lib/libunwind/LICENSE.TXT': 'libunwind.txt',
 }
-RUNTIME_EXCLUDE = {'.gitignore', 'AGENTS.md', 'local-python.txt', 'local-zig.txt', 'local-gemini-key.txt'}
-FORBIDDEN_NAMES = {'local-python.txt', 'local-zig.txt', 'local-gemini-key.txt', 'score.json', 'qc.json', 'batch.json'}
+RUNTIME_EXCLUDE = {'.gitignore', 'AGENTS.md', 'local-python.txt', 'local-zig.txt', 'local-gemini-key.txt', 'local-minimax-key.txt'}
+FORBIDDEN_NAMES = {'local-python.txt', 'local-zig.txt', 'local-gemini-key.txt', 'local-minimax-key.txt', 'score.json', 'qc.json', 'batch.json'}
 FORBIDDEN_SUFFIXES = {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.mrp', '.sqlite', '.db', '.mrv1', '.pdb', '.lib'}
 
 
@@ -252,7 +252,7 @@ def sync_install(target, repo=ROOT, stage=None, backup=None, dry_run=False, run_
         check_archive_name(rel)
 
     local_cfg = {}
-    for name in ('local-python.txt', 'local-zig.txt', 'local-gemini-key.txt'):
+    for name in ('local-python.txt', 'local-zig.txt', 'local-gemini-key.txt', 'local-minimax-key.txt'):
         p = target / name
         if p.is_file():
             local_cfg[name] = p.read_bytes()

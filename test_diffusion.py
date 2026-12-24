@@ -160,6 +160,57 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertEqual(res_mm['audio_file'], 'generated.wav')
             self.assertEqual((out_mm / 'generated.wav').read_bytes(), fake_wav)
 
+    def test_minimax_cloud_api_dry_run_key_guard_and_hex_decode(self):
+        fake_mp3 = b'ID3\x04\x00minimaxcloudmp3'
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / diffusion.MINIMAX_KEY_FILE).write_text('# key\nmm-file-key\n', encoding='utf-8')
+            k1, s1 = diffusion.find_minimax_api_key(env={}, search_dirs=[root])
+            self.assertEqual((k1, s1), ('mm-file-key', f'file:{diffusion.MINIMAX_KEY_FILE}'))
+            k2, s2 = diffusion.find_minimax_api_key(env={'MINIMAX_API_KEY': 'mm-env-key'}, search_dirs=[root])
+            self.assertEqual((k2, s2), ('mm-env-key', 'env:MINIMAX_API_KEY'))
+            with self.assertRaises(ValueError):
+                release.check_archive_name(diffusion.MINIMAX_KEY_FILE)
+
+            out_dry = root / 'mm_cloud_dry'
+            dry_cn = diffusion.generate(dict(backend='minimax-cloud', prompt='温暖城市夜景流行', dry_run=True), out_dry)
+            self.assertTrue(dry_cn['dry_run'])
+            self.assertEqual(dry_cn['endpoint'], diffusion.DEFAULT_MINIMAX_CLOUD_CN)
+            self.assertEqual(dry_cn['request_preview']['model'], 'music-3.0')
+            self.assertTrue(dry_cn['request_preview']['is_instrumental'])
+
+            dry_intl = diffusion.generate(dict(
+                backend='music-3.0', region='intl', prompt='synthwave', lyrics='[Verse]\nNight drive', format='wav', dry_run=True
+            ), out_dry)
+            self.assertEqual(dry_intl['endpoint'], diffusion.DEFAULT_MINIMAX_CLOUD_INTL)
+            self.assertEqual(dry_intl['request_preview']['audio_setting']['format'], 'wav')
+
+            # Mock urlopen for hex response decoding
+            class _FakeResp:
+                def __init__(self, payload):
+                    self._b = payload
+                def read(self):
+                    return self._b
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    return False
+
+            api_json = (
+                '{"base_resp":{"status_code":0,"status_msg":"success"},'
+                '"trace_id":"tr_mm_001",'
+                '"extra_info":{"music_sample_rate":44100,"music_channel":2},'
+                f'"data":{{"audio":"{fake_mp3.hex()}"}}}}'
+            ).encode('utf-8')
+            out_live = root / 'mm_cloud_out'
+            with patch.object(diffusion, 'find_minimax_api_key', return_value=('mm-test-key', 'env:MINIMAX_API_KEY')), \
+                 patch('urllib.request.urlopen', return_value=_FakeResp(api_json)):
+                res = diffusion.generate(dict(backend='minimax-cloud', prompt='city pop', lyrics='[Verse]\n霓虹'), out_live)
+            self.assertEqual(res['model'], 'music-3.0')
+            self.assertEqual(res['transport'], 'minimax-cloud-rest')
+            self.assertEqual(res['interaction_id'], 'tr_mm_001')
+            self.assertEqual((out_live / 'generated.mp3').read_bytes(), fake_mp3)
+
 
 if __name__ == '__main__':
     unittest.main()

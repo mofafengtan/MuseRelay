@@ -14,6 +14,7 @@ from project import dump
 
 DEFAULT_MODEL = 'lyria-4'
 LYRIA_MODELS = ('lyria-4', 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview')
+MINIMAX_CLOUD_MODELS = ('music-3.0', 'music-2.6', 'music-2.5', 'music-cover')
 LOCAL_BACKENDS = ('ace-step-1.5', 'minimax-music3')
 BACKEND_ALIASES = {
     'acestep': 'ace-step-1.5',
@@ -21,15 +22,21 @@ BACKEND_ALIASES = {
     'comfyui-ace-step-1.5': 'ace-step-1.5',
     'minimax': 'minimax-music3',
     'minimax-music-3': 'minimax-music3',
+    'minimax-cloud': 'music-3.0',
+    'minimax-api': 'music-3.0',
+    'minimax-3.0': 'music-3.0',
 }
-SUPPORTED_MODELS = LYRIA_MODELS + LOCAL_BACKENDS
+SUPPORTED_MODELS = LYRIA_MODELS + MINIMAX_CLOUD_MODELS + LOCAL_BACKENDS
 API_VERSION = 'v1beta'
 REST_ENDPOINT = f'https://generativelanguage.googleapis.com/{API_VERSION}/interactions'
+DEFAULT_MINIMAX_CLOUD_CN = 'https://api.minimaxi.com/v1/music_generation'
+DEFAULT_MINIMAX_CLOUD_INTL = 'https://api.minimax.io/v1/music_generation'
 DEFAULT_COMFYUI_URL = 'http://127.0.0.1:8188'
 DEFAULT_MINIMAX_URL = 'http://192.168.3.13:8002'
 DEFAULT_ACE_CHECKPOINT = 'ace_step_1.5_turbo_aio.safetensors'
 DEFAULT_TIMEOUT_S = 300
 KEY_FILE = 'local-gemini-key.txt'
+MINIMAX_KEY_FILE = 'local-minimax-key.txt'
 AUDIO_MIME_MAP = {
     '.wav': 'audio/wav',
     '.mp3': 'audio/mp3',
@@ -89,6 +96,38 @@ def find_api_key(env=None, search_dirs=None):
     return None, None
 
 
+def find_minimax_api_key(env=None, search_dirs=None):
+    """Locate MiniMax Cloud API key from env or gitignored local-minimax-key.txt (never logs value)."""
+    env = os.environ if env is None else env
+    val = (env.get('MINIMAX_API_KEY') or '').strip()
+    if val:
+        return val, 'env:MINIMAX_API_KEY'
+    dirs = search_dirs if search_dirs is not None else [Path(__file__).resolve().parent]
+    for base in dirs:
+        val = _read_key_file(Path(base) / MINIMAX_KEY_FILE)
+        if val:
+            return val, f'file:{MINIMAX_KEY_FILE}'
+    return None, None
+
+
+def _resolve_minimax_cloud_endpoint(request=None, env=None):
+    env = os.environ if env is None else env
+    req = request or {}
+    if req.get('endpoint'):
+        url = str(req['endpoint']).strip().rstrip('/')
+        return url if url.endswith('/music_generation') else f'{url}/v1/music_generation'
+    if req.get('base_url'):
+        url = str(req['base_url']).strip().rstrip('/')
+        return url if url.endswith('/music_generation') else f'{url}/v1/music_generation'
+    region = str(req.get('region') or env.get('MUSERELAY_MINIMAX_REGION') or '').strip().lower()
+    if region in ('intl', 'global', 'io', 'us'):
+        return DEFAULT_MINIMAX_CLOUD_INTL
+    if env.get('MUSERELAY_MINIMAX_CLOUD_URL'):
+        url = env['MUSERELAY_MINIMAX_CLOUD_URL'].strip().rstrip('/')
+        return url if url.endswith('/music_generation') else f'{url}/v1/music_generation'
+    return DEFAULT_MINIMAX_CLOUD_CN
+
+
 def _probe_http(url, timeout=1.0):
     try:
         req = urllib.request.Request(url, method='GET')
@@ -102,6 +141,7 @@ def status(env=None, search_dirs=None, probe_local=False):
     """Report optional diffusion backend readiness without exposing secrets."""
     env = os.environ if env is None else env
     key, source = find_api_key(env=env, search_dirs=search_dirs)
+    mm_key, mm_source = find_minimax_api_key(env=env, search_dirs=search_dirs)
     sdk = bool(importlib.util.find_spec('google.genai'))
     comfy_url = (env.get('MUSERELAY_COMFYUI_URL') or DEFAULT_COMFYUI_URL).rstrip('/')
     minimax_url = (env.get('MUSERELAY_MINIMAX_URL') or DEFAULT_MINIMAX_URL).rstrip('/')
@@ -111,6 +151,9 @@ def status(env=None, search_dirs=None, probe_local=False):
         sdk_installed=sdk,
         api_key_configured=bool(key),
         api_key_source=source,
+        minimax_cloud_key_configured=bool(mm_key),
+        minimax_cloud_key_source=mm_source,
+        minimax_cloud_endpoint=_resolve_minimax_cloud_endpoint(env=env),
         transport='google-genai' if sdk else 'urllib-rest',
         api_version=API_VERSION,
         comfyui_url=comfy_url,
@@ -216,8 +259,43 @@ def build_minimax_payload(request):
     )
 
 
+def build_minimax_cloud_payload(request, model='music-3.0'):
+    """Build JSON payload for official MiniMax Cloud /v1/music_generation API."""
+    prompt = str(request.get('prompt') or request.get('instructions') or '').strip()
+    lyrics = str(request.get('lyrics') or '').strip()
+    is_inst = bool(request.get('is_instrumental', False))
+    if not prompt and not lyrics:
+        raise ValueError(f'{model} 请求必须提供 prompt 或 lyrics')
+    fmt = str(request.get('format', 'mp3')).strip().lower()
+    if fmt not in ('mp3', 'wav'):
+        raise ValueError(f'{model} 输出格式支持 mp3 / wav')
+    sr = int(request.get('sample_rate', 44100))
+    if sr not in (16000, 24000, 32000, 44100):
+        raise ValueError('MiniMax sample_rate 仅支持 16000 / 24000 / 32000 / 44100')
+    bitrate = int(request.get('bitrate', 256000))
+    if bitrate not in (32000, 64000, 128000, 256000):
+        raise ValueError('MiniMax bitrate 仅支持 32000 / 64000 / 128000 / 256000')
+    out_fmt = str(request.get('output_format', 'hex')).strip().lower()
+    if out_fmt not in ('hex', 'url'):
+        raise ValueError('MiniMax output_format 仅支持 hex / url')
+
+    body = dict(
+        model=model,
+        prompt=prompt,
+        audio_setting=dict(sample_rate=sr, bitrate=bitrate, format=fmt),
+        output_format=out_fmt,
+    )
+    if lyrics:
+        body['lyrics'] = lyrics
+    elif is_inst or model in ('music-3.0', 'music-2.6', 'music-2.5'):
+        body['is_instrumental'] = True
+    if request.get('lyrics_optimizer'):
+        body['lyrics_optimizer'] = True
+    return body
+
+
 def build_payload(request):
-    """Validate request JSON and build backend-specific payload (Lyria 4, ACE-Step 1.5, MiniMax-Music3)."""
+    """Validate request JSON and build backend-specific payload (Lyria 4, MiniMax Cloud, ACE-Step 1.5, LAN MiniMax)."""
     if not isinstance(request, dict):
         raise ValueError('diffuse 请求须为 JSON 对象')
     model = _normalize_backend(request)
@@ -239,6 +317,12 @@ def build_payload(request):
         fmt = body['format']
         if fmt not in ('wav', 'mp3'):
             raise ValueError('minimax-music3 输出格式支持 wav / mp3')
+        return body, dict(timeout_s=timeout_s, endpoint=endpoint, output_mime=FORMAT_TO_MIME[fmt], reference=None)
+
+    if model in MINIMAX_CLOUD_MODELS:
+        endpoint = _resolve_minimax_cloud_endpoint(request)
+        body = build_minimax_cloud_payload(request, model=model)
+        fmt = body['audio_setting']['format']
         return body, dict(timeout_s=timeout_s, endpoint=endpoint, output_mime=FORMAT_TO_MIME[fmt], reference=None)
 
     prompt = str(request.get('prompt') or '').strip()
@@ -469,8 +553,51 @@ def _call_minimax_http(endpoint, body, timeout_s):
     )
 
 
+def _call_minimax_cloud(api_key, endpoint, body, timeout_s):
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(body, ensure_ascii=False).encode('utf-8'),
+        headers={
+            'Content-Type': 'application/json',
+            'Authorization': f'Bearer {api_key}',
+        },
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            result = json.loads(resp.read().decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode('utf-8', errors='replace')[:500]
+        raise RuntimeError(f'MiniMax 云端 API 请求失败 HTTP {exc.code}: {detail}') from exc
+    base_resp = result.get('base_resp') or {}
+    if base_resp.get('status_code', 0) != 0:
+        raise RuntimeError(
+            f"MiniMax 云端 API 错误 ({base_resp.get('status_code')}): {base_resp.get('status_msg')} (trace_id={result.get('trace_id')})"
+        )
+    data = result.get('data') or {}
+    audio_field = data.get('audio') or result.get('audio')
+    if not audio_field or not isinstance(audio_field, str):
+        raise RuntimeError(f'MiniMax 云端响应未包含音频数据: {result}')
+    if audio_field.startswith(('http://', 'https://')):
+        with urllib.request.urlopen(audio_field, timeout=120) as aresp:
+            audio_bytes = aresp.read()
+    else:
+        audio_bytes = bytes.fromhex(audio_field)
+    extra = result.get('extra_info') or {}
+    fmt = (body.get('audio_setting') or {}).get('format', 'mp3')
+    return dict(
+        interaction_id=result.get('trace_id'),
+        status='completed',
+        output_text=None,
+        mime_type=FORMAT_TO_MIME.get(fmt, 'audio/mp3'),
+        sample_rate=extra.get('music_sample_rate') or (body.get('audio_setting') or {}).get('sample_rate', 44100),
+        channels=extra.get('music_channel', 2),
+        audio_bytes=audio_bytes,
+    )
+
+
 def generate(request, out, transport=None):
-    """Generate or multi-turn edit an audio asset via Lyria 4, local ComfyUI ACE-Step 1.5, or LAN MiniMax-Music3."""
+    """Generate or multi-turn edit an audio asset via Lyria 4, MiniMax Cloud, local ComfyUI ACE-Step 1.5, or LAN MiniMax."""
     model = _normalize_backend(request)
     body, meta = build_payload(request)
     st = status()
@@ -481,9 +608,13 @@ def generate(request, out, transport=None):
                 (dict(p, data=f'<base64:{len(p["data"])} chars>') if p.get('type') == 'audio' else p)
                 for p in redacted['input']
             ]
+        ready = (
+            True if model in LOCAL_BACKENDS
+            else (st['minimax_cloud_key_configured'] if model in MINIMAX_CLOUD_MODELS else st['api_key_configured'])
+        )
         return dict(
             dry_run=True,
-            ready=(True if model in LOCAL_BACKENDS else st['api_key_configured']),
+            ready=ready,
             backend_status=st,
             endpoint=meta['endpoint'],
             timeout_s=meta['timeout_s'],
@@ -504,6 +635,14 @@ def generate(request, out, transport=None):
         chosen = 'minimax-http'
         key_source = None
         parsed = _call_minimax_http(meta['endpoint'], body, meta['timeout_s'])
+    elif model in MINIMAX_CLOUD_MODELS:
+        mm_key, key_source = find_minimax_api_key()
+        if not mm_key:
+            raise RuntimeError(
+                f'未找到 MiniMax API Key：请设置环境变量 MINIMAX_API_KEY，或在技能目录创建被忽略的 {MINIMAX_KEY_FILE}'
+            )
+        chosen = 'minimax-cloud-rest'
+        parsed = _call_minimax_cloud(mm_key, meta['endpoint'], body, meta['timeout_s'])
     else:
         api_key, key_source = find_api_key()
         if not api_key:
@@ -525,11 +664,16 @@ def generate(request, out, transport=None):
     audio_path.write_bytes(parsed['audio_bytes'])
     sha = hashlib.sha256(parsed['audio_bytes']).hexdigest()
 
+    api_ver = (
+        'comfyui' if model == 'ace-step-1.5'
+        else ('minimax-http' if model == 'minimax-music3'
+              else ('v1/music_generation' if model in MINIMAX_CLOUD_MODELS else API_VERSION))
+    )
     record = dict(
         provenance='local_diffusion_asset' if model in LOCAL_BACKENDS else 'external_diffusion_asset',
         editable_score=False,
         model=model,
-        api_version=('comfyui' if model == 'ace-step-1.5' else ('minimax-http' if model == 'minimax-music3' else API_VERSION)),
+        api_version=api_ver,
         endpoint=meta['endpoint'],
         transport=chosen,
         key_source=key_source,
