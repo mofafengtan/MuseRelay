@@ -37,6 +37,33 @@ class Archive(unittest.TestCase):
 
     def test_diff(self):
         self.assertEqual(delta(dict(lead=[1,2]),dict(lead=[1,3,4]))['lead']['changed'],2)
+        a=dict(format=1,bpm=120,lead=[[0.0,60,0.3,1.0],[0.4,62,0.3,1.0]],lyrics=['哦','马'])
+        b=dict(format=1,bpm=120,lead=[[0.0,60,0.3,1.0],[0.36,62,0.3,1.0]],lyrics=['哦','马'])
+        diff=delta(a,b)
+        self.assertEqual(diff['time_span'],[0.36,0.7])
+        self.assertEqual(len(diff['events']),1)
+        self.assertEqual(diff['events'][0]['event_id'],'lead[1]:马@0.400')
+        self.assertEqual(diff['events'][0]['before']['lead'],[0.4,62,0.3,1.0])
+        self.assertEqual(diff['events'][0]['after']['lead'],[0.36,62,0.3,1.0])
+
+    def test_structured_playbook_fields_and_recall(self):
+        rec=dict(
+            self.item,
+            verdict='pending',
+            selected_steps=['仅将里字提前45ms'],
+            rejected_reasons=['整句重排改变了邻音包络'],
+            retest=dict(verdict='technical_candidate',flags=0),
+            user_reaction='待盲听确认',
+        )
+        res=learn(rec)
+        self.assertTrue(res['created'])
+        found=recall('邻音包络','A')['pending']
+        self.assertEqual(len(found),1)
+        self.assertEqual(found[0]['selected_steps'],['仅将里字提前45ms'])
+        self.assertEqual(found[0]['rejected_reasons'],['整句重排改变了邻音包络'])
+        self.assertEqual(found[0]['retest']['verdict'],'technical_candidate')
+        self.assertEqual(found[0]['user_reaction'],'待盲听确认')
+        with self.assertRaises(ValueError):learn(dict(self.item,selected_steps='not-a-list'))
 
     def test_no_audio_stack(self):
         subprocess.run([sys.executable,'-c',"import api,sys;api.call('recall',{'request':'电流'});assert not {'numpy','scipy','music21','onnxruntime'} & sys.modules.keys()"],check=True,cwd=Path(__file__).parent)

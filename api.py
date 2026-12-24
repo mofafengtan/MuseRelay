@@ -1,7 +1,7 @@
 """One public call contract for the CLI, Python and optional transports."""
 from pathlib import Path
 import sys
-from project import load,read_json,dump,revise
+from project import load,read_json,dump,revise,preview_revise,digest
 
 # positional arguments, required options, optional options
 COMMANDS={
@@ -24,7 +24,8 @@ COMMANDS={
     'create': ('根据想法、MIDI 或采样生成工程',('idea',),('out',),('midi','sample','backing','words','dry_only')),
     'sing': ('读取歌声请求并渲染',('request',),('out',),('dry_only',)),
     'render': ('渲染一份工程',('score',),('out',),('dry_only',)),
-    'revise': ('保护指定字段并另存修订',('score','patch'),('out','feedback'),('lock','dry_only')),
+    'revise': ('保护指定字段并另存修订',('score','patch'),('out','feedback'),('lock','dry_only','allow','expected_digest')),
+    'preview-revise': ('预演局部修订的变动事件、过渡区间、保护区与底稿摘要校验',('score','patch'),(),('lock','allow','expected_digest')),
     'batch': ('顺序渲染一批独立工程',('scores',),('out',),('dry_only',)),
     'analyze': ('测量音频',('audio',),(),()),
     'transcribe': ('识别单旋律并导出 MIDI',('audio',),('out',),()),
@@ -99,6 +100,10 @@ def call(name,arguments):
     if name=='judge':
         from evaluation import judge_folders
         return judge_folders(read_json(a['request']))
+    if name=='preview-revise':
+        return preview_revise(load(Path(a['score'])),read_json(a['patch']),
+                              locks=a.get('lock',[]),allow_indices=a.get('allow'),
+                              expected_digest=a.get('expected_digest'))
     if name=='bank-info':
         from classic import index
         rows=index(Path(a['bank']))
@@ -137,13 +142,18 @@ def call(name,arguments):
         score=Path(a['score'])
         cfg=load(score)
         if name=='revise':
+            if a.get('expected_digest'):
+                # Verify against the on-disk score before optional voice_gain backfill.
+                preview_revise(cfg,read_json(a['patch']),locks=a.get('lock',[]),
+                               allow_indices=a.get('allow'),expected_digest=a.get('expected_digest'))
             if 'voice_gain' not in cfg:
                 from tempfile import TemporaryDirectory
                 with TemporaryDirectory() as td:
                     base=Path(td)/'base'
                     engine.run(cfg,base,dry=True)
                     cfg=load(base/'score.json')
-            cfg=revise(cfg,read_json(a['patch']),a['feedback'],a.get('lock',[]),score.resolve().parent.name)
+            cfg=revise(cfg,read_json(a['patch']),a['feedback'],a.get('lock',[]),score.resolve().parent.name,
+                       allow_indices=a.get('allow'))
     report=engine.run(cfg,out,dry=dry)
     if name=='sing':
         return dict(folder=str(out),notes=report['notes'],flags=report['review'],engine=cfg['engine'],reading_changes=cfg.get('reading_changes',[]),

@@ -10,7 +10,7 @@
 
 general 来自工程内的通用规则，guide 始终只查这部分。personal 为已表达的个人偏好，technical 为可核对的技术观察，project 只匹配同名项目，pending 仅供调查。项目级要求优先于一般偏好，本轮用户明确要求优先。FTS5 按中文相邻双字和英文单词索引，使用 BM25 排序，相关度不表示用户喜欢。忘记操作按 ID 从活动库删除，不处理外部备份。
 
-经验请求示例为 {"scope":"project","project":"示例","topic":"连读 生硬","verdict":"avoid","feedback":"中间断了","source":"第3次对照","action":"比较原句与逐字拼接","range":[12,14]}。scope 可取 personal、project、technical。prefer 和 avoid 必须有反馈，technical 用 measured 和 evidence，尚未确认用 pending。版本对照另传 before、after 两个 score.json 路径，工具总结音符、字序、曲线与参数改动。未经试听不能从参数差异推断原因。同一记录重复导入不增加权重。
+经验请求示例为 {"scope":"project","project":"示例","topic":"连读 生硬","verdict":"avoid","feedback":"中间断了","source":"第3次对照","action":"比较原句与逐字拼接","range":[12,14]}。scope 可取 personal、project、technical。prefer 和 avoid 必须有反馈，technical 用 measured 和 evidence，尚未确认用 pending。可将入选步骤 selected_steps、淘汰原因 rejected_reasons、机器复测 retest 与用户反应 user_reaction 分开保存。版本对照另传 before、after 两个 score.json 路径，工具除汇总数量外还记录事件级稳定 ID（event_id）、时间段（time_range/time_span）与旧新值。未经试听不能从参数差异推断原因。同一记录重复导入不增加权重。
 
 ## 风格参考
 

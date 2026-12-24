@@ -2,7 +2,7 @@
 from pathlib import Path
 import json,os,sqlite3,hashlib,re
 from contextlib import contextmanager
-from project import read_json
+from project import read_json,event_id
 from knowledge import lookup
 
 def location():
@@ -32,6 +32,11 @@ def store(kind,body,text=''):
         if new and text:db.execute('INSERT INTO search VALUES(?,?)',(uid,' '.join(terms(text))))
     return dict(id=uid,created=bool(new),kind=kind)
 
+def _event_span(ev):
+    if isinstance(ev,(list,tuple)) and len(ev)>=3 and all(isinstance(x,(int,float)) and not isinstance(x,bool) for x in ev[:3]):
+        return (float(ev[0]),float(ev[0])+float(ev[2]))
+    return None
+
 def delta(a,b):
     changes={}
     for k in sorted(a.keys()|b.keys()):
@@ -44,7 +49,38 @@ def delta(a,b):
             changes[k]=dict(changed=sum(left.get(i)!=right.get(i) for i in left.keys()|right.keys()))
         elif k in ('bpm','room','lead_db','backing_db'):changes[k]=[a.get(k),b.get(k)]
         else:changes[k]='modified'
+    a_lead,b_lead=a.get('lead',[]),b.get('lead',[])
+    a_lyr,b_lyr=a.get('lyrics',[]),b.get('lyrics',[])
+    a_exp,b_exp=a.get('expression',{}),b.get('expression',{})
+    if any(k in changes for k in ('lead','lyrics','expression')):
+        n_max=max(len(a_lead),len(b_lead),len(a_lyr) if isinstance(a_lyr,list) else 0,len(b_lyr) if isinstance(b_lyr,list) else 0)
+        exp_idx={int(k) for k in (set(a_exp)|set(b_exp)) if isinstance(k,str) and k.isdigit()} if isinstance(a_exp,dict) and isinstance(b_exp,dict) else set()
+        if exp_idx:n_max=max(n_max,max(exp_idx)+1)
+        events=[];starts=[];ends=[]
+        for i in range(n_max):
+            bl=a_lead[i] if i<len(a_lead) else None
+            al=b_lead[i] if i<len(b_lead) else None
+            by=a_lyr[i] if isinstance(a_lyr,list) and i<len(a_lyr) else None
+            ay=b_lyr[i] if isinstance(b_lyr,list) and i<len(b_lyr) else None
+            be=a_exp.get(str(i)) if isinstance(a_exp,dict) else None
+            ae=b_exp.get(str(i)) if isinstance(b_exp,dict) else None
+            if (bl,by,be)==(al,ay,ae):continue
+            spans=[s for s in (_event_span(bl),_event_span(al)) if s is not None]
+            t_range=[round(min(s[0] for s in spans),4),round(max(s[1] for s in spans),4)] if spans else None
+            if t_range:starts.append(t_range[0]);ends.append(t_range[1])
+            events.append(dict(index=i,event_id=event_id(a if bl is not None else b,i),time_range=t_range,
+                               before=dict(lead=bl,lyric=by,expression=be),
+                               after=dict(lead=al,lyric=ay,expression=ae)))
+        if events:
+            changes['events']=events
+            if starts:changes['time_span']=[round(min(starts),4),round(max(ends),4)]
     return changes
+
+def _flatten_text(value):
+    if isinstance(value,str):return value
+    if isinstance(value,list):return ' '.join(_flatten_text(x) for x in value)
+    if isinstance(value,dict):return ' '.join(_flatten_text(v) for v in value.values())
+    return ''
 
 def learn(r):
     scope=r.get('scope','project')
@@ -56,11 +92,17 @@ def learn(r):
     if verdict in ('prefer','avoid') and not r.get('feedback'):raise ValueError('偏好需要用户反馈')
     for k in ('source','action','topic'):
         if not isinstance(r.get(k),str) or not r[k].strip():raise ValueError('缺少 '+k)
-    body={k:r[k] for k in ('source','topic','action','project','feedback','range','condition','versions','evidence') if k in r}
+    for k in ('selected_steps','rejected_reasons'):
+        if k in r and not isinstance(r[k],list):raise ValueError(k+' 须为数组')
+    if 'retest' in r and not isinstance(r['retest'],(dict,list)):raise ValueError('retest 须为对象或数组')
+    fields=('source','topic','action','project','feedback','range','condition','versions','evidence',
+            'selected_steps','rejected_reasons','retest','user_reaction')
+    body={k:r[k] for k in fields if k in r}
     body.update(scope=scope,verdict=verdict)
     if 'before' in r or 'after' in r:
         body['changes']=delta(read_json(r['before']),read_json(r['after']))
-    return store('case',body,' '.join(str(body.get(k,'')) for k in ('topic','action','condition','feedback')))
+    index_text=' '.join(_flatten_text(body.get(k,'')) for k in ('topic','action','condition','feedback','rejected_reasons','user_reaction'))
+    return store('case',body,index_text)
 
 def recall(query,project=None,private=True):
     result=dict(general=lookup(query),personal=[],technical=[],project=[],pending=[])
