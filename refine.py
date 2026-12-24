@@ -24,6 +24,9 @@ def matrix(rows):
     return a
 
 def lab(r):
+    if r.get('op')=='form':
+        from structure import analyze_form
+        return analyze_form(r)
     lib=core()
     if r['op']=='peak':
         from voice import decode

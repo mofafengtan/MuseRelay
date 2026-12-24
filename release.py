@@ -22,7 +22,7 @@ TOOLCHAIN_NOTICES = {
 }
 RUNTIME_EXCLUDE = {'.gitignore', 'AGENTS.md', 'local-python.txt', 'local-zig.txt'}
 FORBIDDEN_NAMES = {'local-python.txt', 'local-zig.txt', 'score.json', 'qc.json', 'batch.json'}
-FORBIDDEN_SUFFIXES = {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.mrp', '.sqlite', '.db', '.pdb', '.lib'}
+FORBIDDEN_SUFFIXES = {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.mrp', '.sqlite', '.db', '.mrv1', '.pdb', '.lib'}
 
 
 def compile_commands(zig, repo, stage):

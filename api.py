@@ -16,6 +16,8 @@ COMMANDS={
     'style-diff': ('按声部/乐句/整段权重排序输出风格差异明细',('request',),(),()),
     'style-profile': ('汇总指定作者或作品的多个参考',('request',),(),()),
     'style-adapt': ('按参考生成独立演唱候选谱',('request',),('out',),()),
+    'style-index': ('为风格档案或特征向量构建 int8 文件映射索引',('request',),('out',),()),
+    'style-search': ('在 int8 风格向量索引中检索近邻',('request',),(),()),
     'compile-native': ('将采样干声谱面编译为独立渲染工程',('score',),('out',),()),
     'extract': ('音频分离、识别、对齐与扒谱流水线',('request',),('out',),()),
     'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
@@ -68,8 +70,11 @@ def call(name,arguments):
     validate(name,arguments)
     a=arguments
     if name in ('refine','music-lab'):
-        import refine
         r=read_json(a['request'])
+        if name=='music-lab' and r.get('op')=='form':
+            from structure import analyze_form
+            return analyze_form(r)
+        import refine
         return refine.optimize(r,a['out']) if name=='refine' else refine.lab(r)
     if name in ('recall','learn','forget-case'):
         from experience import learn,recall,forget
@@ -77,8 +82,14 @@ def call(name,arguments):
         if name=='forget-case':return forget(a['uid'])
         return recall(a['request'],a.get('project'))
     if name.startswith('style-'):
-        import style
         r=read_json(a['request'])
+        if name=='style-index':
+            from style_vectors import build_from_archive
+            return build_from_archive(r,a['out'])
+        if name=='style-search':
+            from style_vectors import query_index
+            return query_index(r)
+        import style
         if name=='style-adapt':return style.adapt(r,a['out'])
         return {'style-test':style.benchmark,'style-match':style.match,'style-diff':style.diagnose,'style-profile':style.profile,'style-add':style.save}[name](r)
     if name=='compile-native':

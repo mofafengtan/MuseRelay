@@ -13,6 +13,7 @@ local-zig.txt
 .env
 .env.*
 *.sqlite*
+*.mrv1
 *.db
 cache/
 work/
