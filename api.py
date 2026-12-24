@@ -34,6 +34,7 @@ COMMANDS={
     'bank-info': ('读取经典音源索引',('bank',),('out',),()),
     'review': ('读取导出目录的工程与检测报告，返回风险和建议',('folder',),(),()),
     'judge': ('前后对照判决底稿与候选的技术改善、保护项与响度复核',('request',),(),()),
+    'diffuse': ('通过可选扩散模型（默认 Lyria 4）生成或修订外部音频资产',('request',),('out',),()),
 }
 ARRAYS={'lock','sample','scores'}
 
@@ -115,6 +116,9 @@ def call(name,arguments):
         return preview_revise(load(Path(a['score'])),read_json(a['patch']),
                               locks=a.get('lock',[]),allow_indices=a.get('allow'),
                               expected_digest=a.get('expected_digest'))
+    if name=='diffuse':
+        from diffusion import generate
+        return generate(read_json(a['request']),a['out'])
     if name=='bank-info':
         from classic import index
         rows=index(Path(a['bank']))
@@ -125,9 +129,11 @@ def call(name,arguments):
     import engine
     if name=='doctor':
         from devices import adapters,provider_dir
+        from diffusion import status as diffusion_status
         from native_core import backend
         return dict(dsp='native' if backend()[0] else 'python',adapters=adapters(),
                     directml_installed=(provider_dir()/'onnxruntime').is_dir(),
+                    diffusion=diffusion_status(),
                     python=sys.version.split()[0],ffmpeg=engine.imageio_ffmpeg.get_ffmpeg_version(),
                     numpy=engine.np.__version__,engine='ready')
     if name=='analyze':

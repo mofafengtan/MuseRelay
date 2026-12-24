@@ -10,6 +10,7 @@ dist/
 *.egg-info/
 local-python.txt
 local-zig.txt
+local-gemini-key.txt
 .env
 .env.*
 *.sqlite*
