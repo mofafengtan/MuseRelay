@@ -109,6 +109,27 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertEqual(res2['previous_interaction_id'], 'ix_sdk_123')
             self.assertEqual(res2['audio_file'], 'generated.mp3')
 
+            # Real v1beta/interactions REST shape: audio and text inside steps[].content[]
+            steps_resp = dict(
+                id='ix_steps_789',
+                status='completed',
+                steps=[
+                    dict(type='user_input', content=[dict(type='text', text='prompt')]),
+                    dict(type='model_output', content=[
+                        dict(type='text', text='[Verse] Generated lyrics'),
+                        dict(type='audio', mime_type='audio/mp3', data=fake_b64, sample_rate=48000, channels=2),
+                    ]),
+                ],
+            )
+            out3 = Path(td) / 'take3'
+            with patch.object(diffusion, 'find_api_key', return_value=('fake-key', 'env:GEMINI_API_KEY')), \
+                 patch.object(diffusion, '_call_rest', return_value=steps_resp):
+                res3 = diffusion.generate(dict(prompt='steps test', format='mp3'), out3, transport='urllib-rest')
+            self.assertEqual(res3['interaction_id'], 'ix_steps_789')
+            self.assertEqual(res3['output_text'], '[Verse] Generated lyrics')
+            self.assertEqual(res3['audio_file'], 'generated.mp3')
+            self.assertEqual((out3 / 'generated.mp3').read_bytes(), fake_wav)
+
     def test_dry_run_via_api_without_audio_stack(self):
         with tempfile.TemporaryDirectory() as td:
             req = Path(td) / 'req.json'

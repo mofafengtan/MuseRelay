@@ -353,7 +353,7 @@ def build_payload(request):
     body = dict(
         model=model,
         input=parts if len(parts) > 1 else full_text,
-        response_format=dict(type='audio', mime_type=out_mime, delivery='inline'),
+        response_format=dict(type='audio', mime_type=out_mime),
     )
     prev_id = request.get('previous_interaction_id')
     if prev_id:
@@ -369,7 +369,20 @@ def build_payload(request):
     return body, dict(timeout_s=timeout_s, endpoint=REST_ENDPOINT, output_mime=out_mime, reference=ref_meta)
 
 
-def _extract_result(resp):
+def _download_audio_uri(uri, api_key=None, timeout_s=120):
+    headers = {}
+    if api_key and 'googleapis.com' in urllib.parse.urlparse(uri).netloc:
+        headers['x-goog-api-key'] = api_key
+    req = urllib.request.Request(uri, headers=headers, method='GET')
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode('utf-8', errors='replace')[:500]
+        raise RuntimeError(f'Lyria 音频 URI 下载失败 HTTP {exc.code}: {detail}') from exc
+
+
+def _extract_result(resp, api_key=None):
     """Normalize either google.genai.interactions.Interaction or REST JSON dict."""
     if isinstance(resp, dict):
         interaction_id = resp.get('id') or resp.get('interaction_id')
@@ -382,6 +395,31 @@ def _extract_result(resp):
                     audio = part
                 elif isinstance(part, dict) and part.get('type') == 'text' and not out_text:
                     out_text = part.get('text')
+        if (not audio or not out_text) and isinstance(resp.get('steps'), list):
+            text_parts = []
+            for step in reversed(resp['steps']):
+                if not isinstance(step, dict):
+                    continue
+                step_type = step.get('type')
+                if step_type == 'user_input':
+                    break
+                if step_type != 'model_output':
+                    continue
+                content = step.get('content')
+                if not isinstance(content, list):
+                    continue
+                for item in reversed(content):
+                    if not isinstance(item, dict):
+                        continue
+                    item_type = item.get('type')
+                    if item_type == 'audio' and audio is None:
+                        audio = item
+                    elif item_type == 'text' and not out_text:
+                        t = item.get('text')
+                        if isinstance(t, str):
+                            text_parts.append(t)
+            if not out_text and text_parts:
+                out_text = ''.join(reversed(text_parts))
         errors = resp.get('errors')
         if isinstance(audio, dict):
             audio_data = audio.get('data')
@@ -405,14 +443,17 @@ def _extract_result(resp):
 
     if errors:
         raise RuntimeError(f'Lyria 接口返回错误: {errors}')
-    if not audio_data:
-        raise RuntimeError(f'Lyria 响应未包含内联音频数据（status={st!r}, uri={uri!r}）')
-    if isinstance(audio_data, bytes):
-        raw_bytes = audio_data
-    elif isinstance(audio_data, str):
-        raw_bytes = base64.b64decode(audio_data)
+    if audio_data:
+        if isinstance(audio_data, bytes):
+            raw_bytes = audio_data
+        elif isinstance(audio_data, str):
+            raw_bytes = base64.b64decode(audio_data)
+        else:
+            raise RuntimeError('未知的音频数据载荷类型')
+    elif isinstance(uri, str) and uri.startswith(('http://', 'https://')):
+        raw_bytes = _download_audio_uri(uri, api_key=api_key)
     else:
-        raise RuntimeError('未知的音频数据载荷类型')
+        raise RuntimeError(f'Lyria 响应未包含内联音频数据（status={st!r}, uri={uri!r}）')
     return dict(
         interaction_id=interaction_id,
         status=str(st) if st is not None else 'completed',
@@ -656,7 +697,7 @@ def generate(request, out, transport=None):
             raw_resp = _call_rest(api_key, body, meta['timeout_s'])
         else:
             raise ValueError(f'未知传输方式: {chosen}')
-        parsed = _extract_result(raw_resp)
+        parsed = _extract_result(raw_resp, api_key=api_key)
 
     ext = MIME_TO_EXT.get(str(parsed['mime_type']).lower(), '.wav' if 'wav' in meta['output_mime'] else '.mp3')
     out_dir.mkdir(parents=True, exist_ok=False)
