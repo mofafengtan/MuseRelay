@@ -36,6 +36,8 @@ COMMANDS={
     'judge': ('前后对照判决底稿与候选的技术改善、保护项与响度复核',('request',),(),()),
     'diffuse': ('通过可选扩散模型（默认 Lyria 4）生成或修订外部音频资产',('request',),('out',),()),
     'diffuse-to-score': ('将扩散产物转为可编辑 format 1 谱面工程（backing 或 extract 扒谱模式）',('request',),('out',),()),
+    'web-ingest': ('将网页版音乐生成下载文件（如 Gemini/AI Studio Lyria）规范入库并可选一键转谱',('request',),('out',),()),
+    'auth': ('管理用户级共享长效凭据、代理与持久化网页配置（~/.config/muserelay/config.json）',(),(),('request',)),
 }
 ARRAYS={'lock','sample','scores'}
 
@@ -123,6 +125,12 @@ def call(name,arguments):
     if name=='diffuse-to-score':
         from diffusion import to_score
         return to_score(read_json(a['request']),a['out'])
+    if name=='web-ingest':
+        from diffusion import ingest_web
+        return ingest_web(read_json(a['request']),a['out'])
+    if name=='auth':
+        from diffusion import auth as run_auth
+        return run_auth(read_json(a['request']) if 'request' in a else {})
     if name=='bank-info':
         from classic import index
         rows=index(Path(a['bank']))

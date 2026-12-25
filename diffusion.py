@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -67,6 +68,57 @@ def _direct_opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def user_config_dir(env=None):
+    env = os.environ if env is None else env
+    custom = (env.get('MUSERELAY_CONFIG_DIR') or '').strip()
+    if custom:
+        return Path(custom).expanduser().resolve()
+    return (Path.home() / '.config' / 'muserelay').resolve()
+
+
+def user_config_path(env=None):
+    return user_config_dir(env) / 'config.json'
+
+
+def load_user_config(env=None):
+    p = user_config_path(env)
+    if not p.is_file():
+        return {}
+    data = read_json(p)
+    return data if isinstance(data, dict) else {}
+
+
+def save_user_config(data, env=None):
+    if not isinstance(data, dict):
+        raise ValueError('配置须为 JSON 对象')
+    p = user_config_path(env)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    dump(p, data)
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return p
+
+
+def find_proxy(env=None):
+    env = os.environ if env is None else env
+    for var in ('MUSERELAY_PROXY', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'):
+        val = (env.get(var) or '').strip()
+        if val:
+            return val
+    cfg = load_user_config(env)
+    val = (cfg.get('proxy') or '').strip() if isinstance(cfg.get('proxy'), str) else ''
+    return val or None
+
+
+def _cloud_opener(env=None):
+    proxy = find_proxy(env)
+    if proxy:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+    return urllib.request.build_opener()
+
+
 def _normalize_backend(request):
     raw = str(request.get('model') or request.get('backend') or DEFAULT_MODEL).strip()
     return BACKEND_ALIASES.get(raw.lower(), raw)
@@ -83,12 +135,17 @@ def _read_key_file(path):
 
 
 def find_api_key(env=None, search_dirs=None):
-    """Locate Gemini API key from env or gitignored local-gemini-key.txt (never logs value)."""
+    """Locate Gemini API key from env, shared ~/.config/muserelay/config.json, or legacy local-gemini-key.txt."""
     env = os.environ if env is None else env
     for var in ('GEMINI_API_KEY', 'GOOGLE_API_KEY'):
         val = (env.get(var) or '').strip()
         if val:
             return val, f'env:{var}'
+    if search_dirs is None or env.get('MUSERELAY_CONFIG_DIR'):
+        cfg = load_user_config(env)
+        val = (cfg.get('gemini_api_key') or '').strip() if isinstance(cfg.get('gemini_api_key'), str) else ''
+        if val:
+            return val, 'config:user-config'
     dirs = search_dirs if search_dirs is not None else [Path(__file__).resolve().parent]
     for base in dirs:
         val = _read_key_file(Path(base) / KEY_FILE)
@@ -98,11 +155,16 @@ def find_api_key(env=None, search_dirs=None):
 
 
 def find_minimax_api_key(env=None, search_dirs=None):
-    """Locate MiniMax Cloud API key from env or gitignored local-minimax-key.txt (never logs value)."""
+    """Locate MiniMax Cloud API key from env, shared ~/.config/muserelay/config.json, or legacy local-minimax-key.txt."""
     env = os.environ if env is None else env
     val = (env.get('MINIMAX_API_KEY') or '').strip()
     if val:
         return val, 'env:MINIMAX_API_KEY'
+    if search_dirs is None or env.get('MUSERELAY_CONFIG_DIR'):
+        cfg = load_user_config(env)
+        val = (cfg.get('minimax_api_key') or '').strip() if isinstance(cfg.get('minimax_api_key'), str) else ''
+        if val:
+            return val, 'config:user-config'
     dirs = search_dirs if search_dirs is not None else [Path(__file__).resolve().parent]
     for base in dirs:
         val = _read_key_file(Path(base) / MINIMAX_KEY_FILE)
@@ -141,11 +203,13 @@ def _probe_http(url, timeout=1.0):
 def status(env=None, search_dirs=None, probe_local=False):
     """Report optional diffusion backend readiness without exposing secrets."""
     env = os.environ if env is None else env
+    cfg = load_user_config(env) if (search_dirs is None or env.get('MUSERELAY_CONFIG_DIR')) else {}
     key, source = find_api_key(env=env, search_dirs=search_dirs)
     mm_key, mm_source = find_minimax_api_key(env=env, search_dirs=search_dirs)
     sdk = bool(importlib.util.find_spec('google.genai'))
-    comfy_url = (env.get('MUSERELAY_COMFYUI_URL') or DEFAULT_COMFYUI_URL).rstrip('/')
-    minimax_url = (env.get('MUSERELAY_MINIMAX_URL') or DEFAULT_MINIMAX_URL).rstrip('/')
+    comfy_url = (env.get('MUSERELAY_COMFYUI_URL') or cfg.get('comfyui_url') or DEFAULT_COMFYUI_URL).rstrip('/')
+    minimax_url = (env.get('MUSERELAY_MINIMAX_URL') or cfg.get('minimax_url') or DEFAULT_MINIMAX_URL).rstrip('/')
+    cfg_dir = user_config_dir(env)
     info = dict(
         default_model=DEFAULT_MODEL,
         supported_models=list(SUPPORTED_MODELS),
@@ -159,6 +223,8 @@ def status(env=None, search_dirs=None, probe_local=False):
         api_version=API_VERSION,
         comfyui_url=comfy_url,
         minimax_url=minimax_url,
+        user_config_dir=str(cfg_dir),
+        proxy_configured=bool(find_proxy(env)),
     )
     if probe_local:
         info['comfyui_online'] = _probe_http(f'{comfy_url}/system_stats')
@@ -376,7 +442,7 @@ def _download_audio_uri(uri, api_key=None, timeout_s=120):
         headers['x-goog-api-key'] = api_key
     req = urllib.request.Request(uri, headers=headers, method='GET')
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _cloud_opener().open(req, timeout=timeout_s) as resp:
             return resp.read()
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode('utf-8', errors='replace')[:500]
@@ -488,7 +554,7 @@ def _call_rest(api_key, body, timeout_s):
         method='POST',
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _cloud_opener().open(req, timeout=timeout_s) as resp:
             return json.loads(resp.read().decode('utf-8'))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode('utf-8', errors='replace')[:500]
@@ -960,4 +1026,279 @@ def to_score(request, out):
         source_diffusion=provenance,
         rendered=render_info,
         next_step_hint='已从扩散产物提取可编辑 score.json（含旋律/词元与分离伴奏），可用 preview-revise / revise / render / judge 进入精修闭环',
+    )
+
+
+WEB_AUDIO_EXTS = {'.mp3', '.wav', '.flac', '.ogg', '.m4a'}
+WEB_EXT_TO_MIME = {
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.flac': 'audio/flac',
+    '.ogg': 'audio/ogg',
+    '.m4a': 'audio/mp4',
+}
+
+
+def _find_latest_web_audio(watch_dir, since_epoch=None, filename_contains=None):
+    root = Path(watch_dir).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise NotADirectoryError(f'watch_dir 不是目录: {root}')
+    needle = filename_contains.lower() if isinstance(filename_contains, str) and filename_contains else None
+    candidates = []
+    for p in root.iterdir():
+        if not p.is_file() or p.suffix.lower() not in WEB_AUDIO_EXTS:
+            continue
+        if p.name.endswith(('.crdownload', '.part', '.tmp')):
+            continue
+        if needle and needle not in p.name.lower():
+            continue
+        st = p.stat()
+        if st.st_size <= 0:
+            continue
+        if since_epoch is not None and st.st_mtime < float(since_epoch):
+            continue
+        candidates.append((st.st_mtime, p))
+    if not candidates:
+        raise FileNotFoundError(f'在 {root} 中未找到符合条件的网页下载音频文件')
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def ingest_web(request, out):
+    """Ingest a web-generated music download (e.g. Gemini/AI Studio Lyria) into MuseRelay diffusion.json and optional score."""
+    if not isinstance(request, dict):
+        raise ValueError('web-ingest 请求须为 JSON 对象')
+
+    audio_arg = request.get('audio')
+    watch_dir = request.get('watch_dir')
+    if not audio_arg and not watch_dir:
+        cfg = load_user_config()
+        watch_dir = cfg.get('web_downloads_dir') or str((Path.home() / 'Downloads').resolve())
+    if audio_arg:
+        src_audio = Path(audio_arg).expanduser().resolve(strict=True)
+        if src_audio.suffix.lower() not in WEB_AUDIO_EXTS:
+            raise ValueError(f'不支持的网页音频格式: {src_audio.suffix}')
+    elif watch_dir:
+        src_audio = _find_latest_web_audio(
+            watch_dir,
+            since_epoch=request.get('since_epoch'),
+            filename_contains=request.get('filename_contains'),
+        )
+    else:
+        raise ValueError('web-ingest 必须提供 audio 文件路径或 watch_dir 下载目录')
+
+    platform = str(request.get('platform', 'gemini-web')).strip() or 'gemini-web'
+    model = str(request.get('model', 'lyria-web')).strip() or 'lyria-web'
+    title = str(request.get('title', '')).strip() or None
+    prompt = str(request.get('prompt', '')).strip() or None
+    lyrics = str(request.get('lyrics', '')).strip() or None
+    source_url = str(request.get('source_url', '')).strip() or None
+    bpm = request.get('bpm')
+    if bpm is not None:
+        bpm = float(bpm)
+        if not 45 <= bpm <= 210:
+            raise ValueError('bpm 范围为 45–210')
+        bpm = int(bpm) if bpm.is_integer() else round(bpm, 2)
+
+    output_text = request.get('output_text')
+    if not output_text and (title or bpm or lyrics):
+        lines = []
+        if title:
+            lines.append(f'# {title}')
+        if bpm is not None:
+            lines.append(f'> bpm: {bpm}')
+        if lyrics:
+            if lines:
+                lines.append('')
+            lines.append(lyrics)
+        output_text = '\n'.join(lines)
+
+    ext = src_audio.suffix.lower()
+    mime = WEB_EXT_TO_MIME.get(ext, 'audio/mpeg')
+    to_score_cfg = request.get('to_score')
+    if to_score_cfg is not None and not isinstance(to_score_cfg, dict):
+        raise ValueError('to_score 须为 JSON 对象')
+
+    if request.get('dry_run', False):
+        return dict(
+            dry_run=True,
+            source_audio=str(src_audio),
+            bytes=src_audio.stat().st_size,
+            platform=platform,
+            model=model,
+            mime_type=mime,
+            title=title,
+            bpm=bpm,
+            lyrics_present=bool(lyrics),
+            source_url=source_url,
+            will_chain_to_score=bool(to_score_cfg),
+            note='dry_run 仅校验网页音频发现与入库计划，未复制文件、未写入目录',
+        )
+
+    out_dir = Path(out).resolve()
+    if out_dir.exists():
+        raise FileExistsError(out_dir)
+
+    out_dir.mkdir(parents=True, exist_ok=False)
+    dst_audio = out_dir / f'generated{ext}'
+    if request.get('move', False):
+        shutil.move(str(src_audio), str(dst_audio))
+    else:
+        shutil.copy2(str(src_audio), str(dst_audio))
+
+    raw_bytes = dst_audio.read_bytes()
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+    record = dict(
+        provenance='web_diffusion_asset',
+        editable_score=False,
+        platform=platform,
+        model=model,
+        api_version='web-browser',
+        endpoint=source_url,
+        transport='browser-download',
+        key_source=None,
+        interaction_id=request.get('interaction_id'),
+        previous_interaction_id=None,
+        status='completed',
+        mime_type=mime,
+        sample_rate=None,
+        channels=None,
+        audio_file=dst_audio.name,
+        original_file=src_audio.name,
+        bytes=len(raw_bytes),
+        sha256=sha,
+        prompt=prompt,
+        output_text=output_text,
+        reference=None,
+        next_step_hint='可用 read_file 实听并结合 studio.py analyze 评审，或通过 diffuse-to-score 转入可编辑 format 1 谱面精修',
+    )
+    dump(out_dir / 'diffusion.json', record)
+
+    score_result = None
+    if to_score_cfg is not None:
+        bridge_req = dict(to_score_cfg)
+        bridge_req['source'] = str(out_dir)
+        score_out = Path(bridge_req.pop('out')) if bridge_req.get('out') else (out_dir / 'project')
+        score_result = to_score(bridge_req, score_out)
+
+    return dict(
+        folder=str(out_dir),
+        audio_path=str(dst_audio),
+        score_bridge=score_result,
+        **record,
+    )
+
+
+def auth(request=None, env=None):
+    """Manage user-level shared credentials, proxy, and persistent web profile in ~/.config/muserelay/config.json."""
+    env = os.environ if env is None else env
+    req = request or {}
+    if not isinstance(req, dict):
+        raise ValueError('auth 请求须为 JSON 对象')
+    action = str(req.get('action', 'status')).strip().lower()
+    if action not in ('status', 'set', 'migrate', 'reset'):
+        raise ValueError('auth action 仅支持 status / set / migrate / reset')
+
+    cfg_dir = user_config_dir(env)
+    cfg_file = user_config_path(env)
+    cfg = load_user_config(env)
+    default_profile = cfg_dir / 'web-profile'
+    default_downloads = cfg_dir / 'web-downloads'
+
+    if action == 'set':
+        updated = []
+        for field in ('proxy', 'comfyui_url', 'minimax_url', 'web_profile_dir', 'web_downloads_dir'):
+            if field in req:
+                val = req[field]
+                if val is None or (isinstance(val, str) and not val.strip()):
+                    cfg.pop(field, None)
+                else:
+                    cfg[field] = str(val).strip()
+                updated.append(field)
+        if req.get('gemini_key_file'):
+            val = _read_key_file(Path(req['gemini_key_file']).expanduser().resolve(strict=True))
+            if not val:
+                raise ValueError('gemini_key_file 未包含有效密钥')
+            cfg['gemini_api_key'] = val
+            updated.append('gemini_api_key')
+        elif req.get('gemini_api_key_env'):
+            var = str(req['gemini_api_key_env']).strip()
+            val = (env.get(var) or '').strip()
+            if not val:
+                raise ValueError(f'环境变量 {var} 为空')
+            cfg['gemini_api_key'] = val
+            updated.append('gemini_api_key')
+        if req.get('minimax_key_file'):
+            val = _read_key_file(Path(req['minimax_key_file']).expanduser().resolve(strict=True))
+            if not val:
+                raise ValueError('minimax_key_file 未包含有效密钥')
+            cfg['minimax_api_key'] = val
+            updated.append('minimax_api_key')
+        elif req.get('minimax_api_key_env'):
+            var = str(req['minimax_api_key_env']).strip()
+            val = (env.get(var) or '').strip()
+            if not val:
+                raise ValueError(f'环境变量 {var} 为空')
+            cfg['minimax_api_key'] = val
+            updated.append('minimax_api_key')
+        if req.get('ensure_dirs', False):
+            Path(cfg.get('web_profile_dir') or default_profile).expanduser().mkdir(parents=True, exist_ok=True)
+            Path(cfg.get('web_downloads_dir') or default_downloads).expanduser().mkdir(parents=True, exist_ok=True)
+        save_user_config(cfg, env)
+        return dict(action='set', updated=updated, **auth({'action': 'status'}, env=env))
+
+    if action == 'migrate':
+        overwrite = bool(req.get('overwrite', False))
+        roots = [Path(p).expanduser().resolve() for p in req.get('search_dirs', [])] if req.get('search_dirs') else [
+            Path(__file__).resolve().parent,
+            Path.home() / '.agents' / 'skills' / 'muserelay',
+            Path.home() / '.codex' / 'skills' / 'muserelay',
+        ]
+        migrated = []
+        for field, filename in (('gemini_api_key', KEY_FILE), ('minimax_api_key', MINIMAX_KEY_FILE)):
+            if cfg.get(field) and not overwrite:
+                continue
+            for root in roots:
+                val = _read_key_file(root / filename)
+                if val:
+                    cfg[field] = val
+                    migrated.append(f'{field}<-{root / filename}')
+                    break
+        if req.get('proxy') and (overwrite or not cfg.get('proxy')):
+            cfg['proxy'] = str(req['proxy']).strip()
+            migrated.append('proxy')
+        if migrated or not cfg_file.is_file():
+            save_user_config(cfg, env)
+        return dict(action='migrate', migrated=migrated, **auth({'action': 'status'}, env=env))
+
+    if action == 'reset':
+        removed = []
+        if req.get('all', False):
+            removed = sorted(cfg.keys())
+            cfg.clear()
+        else:
+            for k in req.get('keys', ()):
+                if k in cfg:
+                    cfg.pop(k)
+                    removed.append(k)
+        save_user_config(cfg, env)
+        return dict(action='reset', removed=removed, **auth({'action': 'status'}, env=env))
+
+    g_key, g_src = find_api_key(env=env)
+    m_key, m_src = find_minimax_api_key(env=env)
+    profile_dir = Path(cfg.get('web_profile_dir') or default_profile).expanduser().resolve()
+    downloads_dir = Path(cfg.get('web_downloads_dir') or default_downloads).expanduser().resolve()
+    return dict(
+        config_dir=str(cfg_dir),
+        config_file=str(cfg_file),
+        config_exists=cfg_file.is_file(),
+        gemini_api_key=dict(configured=bool(g_key), source=g_src),
+        minimax_api_key=dict(configured=bool(m_key), source=m_src),
+        proxy=find_proxy(env),
+        comfyui_url=(env.get('MUSERELAY_COMFYUI_URL') or cfg.get('comfyui_url') or DEFAULT_COMFYUI_URL).rstrip('/'),
+        minimax_url=(env.get('MUSERELAY_MINIMAX_URL') or cfg.get('minimax_url') or DEFAULT_MINIMAX_URL).rstrip('/'),
+        web_profile_dir=str(profile_dir),
+        web_profile_exists=profile_dir.is_dir(),
+        web_downloads_dir=str(downloads_dir),
+        web_downloads_exists=downloads_dir.is_dir(),
     )

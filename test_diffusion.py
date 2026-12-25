@@ -330,6 +330,109 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertEqual(score_ext['text_tokens'], ['晚', '风'])
             self.assertEqual(score_ext['source_diffusion']['bridge_mode'], 'extract')
 
+    def test_web_ingest_direct_watch_dir_dry_run_and_chain_to_score(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dl_dir = root / 'downloads'
+            dl_dir.mkdir()
+            old_audio = dl_dir / 'older_track.mp3'
+            old_audio.write_bytes(b'ID3\x04\x00oldtrack')
+            os.utime(old_audio, (1000, 1000))
+            partial = dl_dir / 'in_progress.mp3.crdownload'
+            partial.write_bytes(b'partial')
+            new_audio = dl_dir / 'lyria_night_ride.mp3'
+            new_audio.write_bytes(b'ID3\x04\x00newwebtrack')
+            os.utime(new_audio, (2000, 2000))
+
+            # 1) watch_dir + since_epoch dry_run without heavy audio stack
+            dry_req = root / 'web_dry.json'
+            out_never = root / 'never_created'
+            dump(dry_req, dict(
+                watch_dir=str(dl_dir),
+                since_epoch=1500,
+                platform='gemini-web',
+                model='lyria-web',
+                title='Night Ride',
+                bpm=118,
+                lyrics='晚风吹过街角',
+                dry_run=True,
+                to_score=dict(mode='backing'),
+            ))
+            dry = api.call('web-ingest', dict(request=str(dry_req), out=str(out_never)))
+            self.assertTrue(dry['dry_run'])
+            self.assertEqual(Path(dry['source_audio']), new_audio.resolve())
+            self.assertTrue(dry['will_chain_to_score'])
+            self.assertFalse(out_never.exists())
+            code = f"import api,sys;r=api.call('web-ingest',{{'request':{str(dry_req)!r},'out':{str(out_never)!r}}});assert r['dry_run'];assert not {{'numpy','scipy','onnxruntime'}} & set(sys.modules)"
+            subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent, check=True)
+
+            # 2) Full ingest + chain to editable backing score.json
+            live_req = root / 'web_live.json'
+            out_web = root / 'web_take'
+            dump(live_req, dict(
+                watch_dir=str(dl_dir),
+                since_epoch=1500,
+                platform='gemini-web',
+                model='lyria-web',
+                title='Night Ride',
+                bpm=118,
+                prompt='warm mandarin indie pop',
+                lyrics='晚风吹过街角\n明天更闪耀',
+                source_url='https://gemini.google.com/app',
+                to_score=dict(mode='backing'),
+            ))
+            res = api.call('web-ingest', dict(request=str(live_req), out=str(out_web)))
+            self.assertEqual(res['provenance'], 'web_diffusion_asset')
+            self.assertEqual(res['platform'], 'gemini-web')
+            self.assertEqual(res['audio_file'], 'generated.mp3')
+            self.assertEqual(res['original_file'], 'lyria_night_ride.mp3')
+            self.assertEqual((out_web / 'generated.mp3').read_bytes(), b'ID3\x04\x00newwebtrack')
+            self.assertIsNotNone(res['score_bridge'])
+            self.assertTrue(res['score_bridge']['editable_score'])
+            self.assertEqual(res['score_bridge']['bpm'], 118)
+            score = read_json(out_web / 'project' / 'score.json')
+            self.assertEqual(score['idea'], 'Night Ride')
+            self.assertEqual(Path(score['backing']), (out_web / 'generated.mp3').resolve())
+            self.assertEqual(score['source_diffusion']['model'], 'lyria-web')
+
+            with self.assertRaises(FileExistsError):
+                api.call('web-ingest', dict(request=str(live_req), out=str(out_web)))
+
+    def test_shared_user_config_auth_migrate_proxy_and_never_leaks_secret(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_dir = root / 'user_cfg'
+            legacy_dir = root / 'legacy_skill'
+            legacy_dir.mkdir()
+            (legacy_dir / diffusion.KEY_FILE).write_text('secret-gemini-paid-xyz\n', encoding='utf-8')
+            (legacy_dir / diffusion.MINIMAX_KEY_FILE).write_text('secret-minimax-abc\n', encoding='utf-8')
+            env = {'MUSERELAY_CONFIG_DIR': str(cfg_dir)}
+
+            # Migrate from legacy skill directory into shared ~/.config/muserelay/config.json
+            mig = diffusion.auth(dict(
+                action='migrate',
+                search_dirs=[str(legacy_dir)],
+                proxy='http://192.168.3.13:1082',
+            ), env=env)
+            self.assertTrue(mig['config_exists'])
+            self.assertTrue(mig['gemini_api_key']['configured'])
+            self.assertEqual(mig['gemini_api_key']['source'], 'config:user-config')
+            self.assertEqual(mig['proxy'], 'http://192.168.3.13:1082')
+            # Never expose raw secrets in auth output
+            self.assertNotIn('secret-gemini-paid-xyz', str(mig))
+            self.assertNotIn('secret-minimax-abc', str(mig))
+
+            # Another agent/skill dir with NO local-gemini-key.txt still finds the shared key & proxy
+            key, src = diffusion.find_api_key(env=env)
+            self.assertEqual((key, src), ('secret-gemini-paid-xyz', 'config:user-config'))
+            self.assertEqual(diffusion.find_proxy(env=env), 'http://192.168.3.13:1082')
+
+            # Reset clears selected fields cleanly
+            rst = diffusion.auth(dict(action='reset', keys=['proxy', 'minimax_api_key']), env=env)
+            self.assertIsNone(rst['proxy'])
+            self.assertFalse(rst['minimax_api_key']['configured'])
+            self.assertTrue(rst['gemini_api_key']['configured'])
+
 
 if __name__ == '__main__':
     unittest.main()
