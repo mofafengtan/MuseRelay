@@ -193,6 +193,18 @@ class SyncInstallTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.sync_install(repo, repo)
 
+    def test_host_target_resolution_for_antigravity_and_codex(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            ag = release.resolve_install_targets(host='antigravity', home=home)
+            cx = release.resolve_install_targets(host='codex', home=home)
+            both = release.resolve_install_targets(host='all', home=home)
+            self.assertEqual(ag, [(home / '.agents' / 'skills' / 'muserelay').resolve()])
+            self.assertEqual(cx, [(home / '.codex' / 'skills' / 'muserelay').resolve()])
+            self.assertEqual(both, ag + cx)
+            with self.assertRaises(ValueError):
+                release.resolve_install_targets(home=home)
+
 
 if __name__ == '__main__':
     unittest.main()

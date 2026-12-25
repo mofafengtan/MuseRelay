@@ -3,7 +3,7 @@ name: muserelay
 description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把口语灵感、抽象听感或曲风做成原创音乐小样、用采样和 MIDI 做音 MAD 二创，从素材自动分离人声、中文语音识别与强制对齐、扒谱分词、自动建音色库、适配读音、导入 OpenUtau 经典音源，整篇歌词配唱、扒谱、调音，按听感反馈另存改版。适用于 MuseRelay、作曲编曲、采样调音和无听觉模型的本地音频检查。
 ---
 
-# MuseRelay 0.9.4
+# MuseRelay 0.9.5
 
 局部修改、自动优化、律动及聚类先读 [修订与验收](REFINE.md)。保留底稿的 voice_gain。
 
@@ -16,6 +16,11 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 ## 统一入口与主模型评审
 
 默认通过 studio.py 的 CLI 完成任务。评审直接由主模型承担（不引入独立打分模型）：先用 guide 匹配意图，修改前可用 preview-revise 校验底稿摘要并预演事件级影响与保护区，制作后用 review 与 judge（前后对照判决主目标、保护项、缺读数与响度恢复）及 music-lab（含按真实小节的 form 曲式分析）结合实听判断，必要时另存修订。遇到多轮交互、程序调用或宿主对接，读 [调用与工程约定](INTERFACES.md)。可选 worker 按需启动。无需 MCP 服务。跨版本保留 format 1 谱面。对话中只给用户有用的结果。
+
+### Antigravity / 多宿主适配
+
+- **技能安装与同步**：Antigravity 默认自动发现 `~/.agents/skills/muserelay`（Codex 使用 `~/.codex/skills/muserelay`）；开发仓用 `python release.py sync-install --host all`（或 `--host antigravity`）保持双宿主运行副本一致，各自保留本机 `local-*.txt`。
+- **原生实听与交付**：在 Antigravity 等支持直接读取音频文件的宿主中，主模型可直接用 `read_file` 实听 `.wav` / `.mp3` / `.flac`（长曲用 `StartTime` / `EndTime` 聚焦 10–20 秒关键段落），结合 `studio.py review` / `judge` / `analyze` 给出评审，并直接返回可点击的 `file:///` 音频与工程链接，不依赖浏览器试听页或外置盲听工具。
 
 ## 可选扩散生成（Lyria 4 / MiniMax 云端 / ACE-Step 1.5 / 局域网 MiniMax）
 

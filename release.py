@@ -23,6 +23,28 @@ TOOLCHAIN_NOTICES = {
 RUNTIME_EXCLUDE = {'.gitignore', 'AGENTS.md', 'local-python.txt', 'local-zig.txt', 'local-gemini-key.txt', 'local-minimax-key.txt'}
 FORBIDDEN_NAMES = {'local-python.txt', 'local-zig.txt', 'local-gemini-key.txt', 'local-minimax-key.txt', 'score.json', 'qc.json', 'batch.json'}
 FORBIDDEN_SUFFIXES = {'.wav', '.mp3', '.flac', '.ogg', '.m4a', '.mrp', '.sqlite', '.db', '.mrv1', '.pdb', '.lib'}
+HOST_TARGETS = {
+    'antigravity': ('.agents', 'skills', 'muserelay'),
+    'codex': ('.codex', 'skills', 'muserelay'),
+}
+
+
+def resolve_install_targets(target=None, host=None, home=None):
+    base = Path(home).expanduser().resolve() if home else Path.home().resolve()
+    targets = []
+    if target is not None:
+        targets.append(Path(target).expanduser().resolve())
+    if host:
+        hosts = ('antigravity', 'codex') if host == 'all' else (host,)
+        for h in hosts:
+            if h not in HOST_TARGETS:
+                raise ValueError(f'Unknown host preset: {h!r}')
+            p = base.joinpath(*HOST_TARGETS[h]).resolve()
+            if p not in targets:
+                targets.append(p)
+    if not targets:
+        raise ValueError('Specify --target or --host (antigravity / codex / all)')
+    return targets
 
 
 def compile_commands(zig, repo, stage):
@@ -327,8 +349,9 @@ def main(argv=None):
     p.add_argument('--version')
     p.add_argument('--allow-dirty', action='store_true')
 
-    s = sub.add_parser('sync-install', help='Sync runtime files to an installed skill directory, keeping local-*.txt')
-    s.add_argument('--target', type=Path, required=True)
+    s = sub.add_parser('sync-install', help='Sync runtime files to installed skill directory(ies), keeping local-*.txt')
+    s.add_argument('--target', type=Path)
+    s.add_argument('--host', choices=('antigravity', 'codex', 'all'))
     s.add_argument('--repo', type=Path, default=ROOT)
     s.add_argument('--stage', type=Path)
     s.add_argument('--backup', type=Path)
@@ -344,7 +367,23 @@ def main(argv=None):
     elif args.cmd == 'package':
         result = package(args.repo, args.stage, args.out, args.version, args.allow_dirty)
     elif args.cmd == 'sync-install':
-        result = sync_install(args.target, args.repo, args.stage, args.backup, args.dry_run, args.run_tests)
+        targets = resolve_install_targets(args.target, args.host)
+        if len(targets) == 1:
+            result = sync_install(targets[0], args.repo, args.stage, args.backup, args.dry_run, args.run_tests)
+        else:
+            result = {
+                'targets': {
+                    str(t): sync_install(
+                        t,
+                        args.repo,
+                        args.stage,
+                        (args.backup / t.parent.parent.name) if args.backup else None,
+                        args.dry_run,
+                        args.run_tests,
+                    )
+                    for t in targets
+                }
+            }
     else:
         result = verify_dir(args.dir)
     print(json.dumps(result, ensure_ascii=False, indent=2))

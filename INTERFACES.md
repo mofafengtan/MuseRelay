@@ -1,6 +1,12 @@
-# MuseRelay 0.8 调用与工程约定
+# MuseRelay 0.9.5 调用与工程约定
 
-只安装一份 Skill。日常默认由 Agent 执行本地 CLI。无需启动服务、配置额外模型密钥或安装 MCP。所有入口只适用于可信本地工程和素材。外部宿主若以后开放远程调用，必须自行校验文件访问范围和调用权限。
+按宿主安装对应运行副本（Antigravity 位于 `~/.agents/skills/muserelay`，Codex 位于 `~/.codex/skills/muserelay`，均由开发仓 `release.py sync-install --host all` 同步，严禁在安装副本中独立改源码）。日常默认由 Agent 执行本地 CLI。无需启动服务、配置额外模型密钥或安装 MCP。所有入口只适用于可信本地工程和素材。外部宿主若以后开放远程调用，必须自行校验文件访问范围和调用权限。
+
+## 宿主适配（Antigravity / Codex）
+
+- **Antigravity**：全局技能放 `~/.agents/skills/muserelay`（或工作区 `.agents/skills/muserelay`），开发仓根部 `AGENTS.md` 会被自动加载；主模型可直接通过 `read_file` 实听 `.wav` / `.mp3` / `.flac` 并交付可点击 `file:///` 链接，无需浏览器或 HTML 播放器。
+- **Codex**：全局技能放 `~/.codex/skills/muserelay`。
+- **双宿主同步**：在开发仓执行 `python release.py sync-install --host all --stage dist/native-stage`，同步运行代码与原生二进制的同时自动保留各目录的 `local-python.txt`、`local-zig.txt`、`local-gemini-key.txt`、`local-minimax-key.txt`。
 
 ## 四个模块
 
