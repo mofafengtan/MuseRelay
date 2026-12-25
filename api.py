@@ -35,6 +35,7 @@ COMMANDS={
     'review': ('读取导出目录的工程与检测报告，返回风险和建议',('folder',),(),()),
     'judge': ('前后对照判决底稿与候选的技术改善、保护项与响度复核',('request',),(),()),
     'diffuse': ('通过可选扩散模型（默认 Lyria 4）生成或修订外部音频资产',('request',),('out',),()),
+    'diffuse-to-score': ('将扩散产物转为可编辑 format 1 谱面工程（backing 或 extract 扒谱模式）',('request',),('out',),()),
 }
 ARRAYS={'lock','sample','scores'}
 
@@ -119,6 +120,9 @@ def call(name,arguments):
     if name=='diffuse':
         from diffusion import generate
         return generate(read_json(a['request']),a['out'])
+    if name=='diffuse-to-score':
+        from diffusion import to_score
+        return to_score(read_json(a['request']),a['out'])
     if name=='bank-info':
         from classic import index
         rows=index(Path(a['bank']))

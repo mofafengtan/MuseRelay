@@ -5,12 +5,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from project import dump
+from project import digest, dump, load, normalize, read_json
 
 DEFAULT_MODEL = 'lyria-4'
 LYRIA_MODELS = ('lyria-4', 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview')
@@ -733,3 +734,230 @@ def generate(request, out, transport=None):
     )
     dump(out_dir / 'diffusion.json', record)
     return dict(folder=str(out_dir), audio_path=str(audio_path), **record)
+
+
+def _parse_output_text_meta(text):
+    """Extract optional title, bpm, and plain lyric lines from Lyria/diffusion output_text."""
+    if not isinstance(text, str) or not text.strip():
+        return dict(title=None, bpm=None, lyrics='')
+    title = None
+    bpm = None
+    lyric_lines = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith('# ') and title is None:
+            title = line[2:].strip()
+            continue
+        if line.startswith('#'):
+            continue
+        if line.startswith('>'):
+            m = re.search(r'\bbpm\s*:\s*(\d{2,3}(?:\.\d+)?)', line, re.I)
+            if m and bpm is None:
+                val = float(m.group(1))
+                if 45 <= val <= 210:
+                    bpm = int(val) if val.is_integer() else round(val, 2)
+            continue
+        if re.match(r'^\[[^\]]+\]$', line):
+            continue
+        lyric_lines.append(line)
+    return dict(title=title, bpm=bpm, lyrics='\n'.join(lyric_lines))
+
+
+def _resolve_diffusion_source(source):
+    if not source or not isinstance(source, str):
+        raise ValueError('diffuse-to-score 需要非空 source（扩散输出目录或音频文件路径）')
+    p = Path(source).expanduser().resolve(strict=True)
+    diff_meta = {}
+    if p.is_dir():
+        meta_path = p / 'diffusion.json'
+        if not meta_path.is_file():
+            raise FileNotFoundError(f'目录中未找到 diffusion.json: {p}')
+        diff_meta = read_json(meta_path)
+        audio_name = diff_meta.get('audio_file')
+        if not audio_name:
+            raise ValueError(f'diffusion.json 缺少 audio_file 字段: {meta_path}')
+        audio_path = (p / audio_name).resolve(strict=True)
+    else:
+        if p.suffix.lower() not in ('.wav', '.mp3', '.flac', '.ogg', '.m4a'):
+            raise ValueError(f'不支持的音频文件格式: {p.suffix}')
+        audio_path = p
+        sib = p.parent / 'diffusion.json'
+        if sib.is_file():
+            cand = read_json(sib)
+            if isinstance(cand, dict) and cand.get('audio_file') == p.name:
+                diff_meta = cand
+    parsed_meta = _parse_output_text_meta(diff_meta.get('output_text'))
+    return audio_path, diff_meta, parsed_meta
+
+
+def to_score(request, out):
+    """Bridge a diffusion output directory or audio asset into an editable format 1 MuseRelay score."""
+    if not isinstance(request, dict):
+        raise ValueError('diffuse-to-score 请求须为 JSON 对象')
+    mode = str(request.get('mode', 'backing')).strip().lower()
+    if mode not in ('backing', 'extract'):
+        raise ValueError('mode 仅支持 backing 或 extract')
+
+    audio_path, diff_meta, parsed_meta = _resolve_diffusion_source(request.get('source'))
+    if 'bpm' in request and request['bpm'] is not None:
+        bpm = float(request['bpm'])
+        if not 45 <= bpm <= 210:
+            raise ValueError('bpm 范围为 45–210')
+        bpm = int(bpm) if bpm.is_integer() else round(bpm, 2)
+    else:
+        bpm = parsed_meta['bpm'] or 120
+
+    idea = str(request.get('idea') or parsed_meta['title'] or f"Diffusion ({diff_meta.get('model') or audio_path.stem})").strip()
+    if 'lyrics' in request and request['lyrics'] is not None:
+        lyrics = str(request['lyrics']).strip()
+    elif request.get('auto_lyrics', True):
+        lyrics = parsed_meta['lyrics']
+    else:
+        lyrics = ''
+
+    provenance = dict(
+        model=diff_meta.get('model'),
+        interaction_id=diff_meta.get('interaction_id'),
+        audio_path=str(audio_path),
+        sha256=diff_meta.get('sha256'),
+        bridge_mode=mode,
+    )
+
+    if request.get('dry_run', False):
+        return dict(
+            dry_run=True,
+            mode=mode,
+            source_audio=str(audio_path),
+            bpm=bpm,
+            idea=idea,
+            lyrics_detected=bool(lyrics),
+            lyrics_preview=lyrics[:120],
+            render=bool(request.get('render', False)),
+            source_diffusion=provenance,
+            note='dry_run 仅校验扩散源与桥接计划，未加载音频模型、未写入文件',
+        )
+
+    out_dir = Path(out).resolve()
+    if out_dir.exists():
+        raise FileExistsError(out_dir)
+
+    if mode == 'backing':
+        if request.get('midi'):
+            import engine
+            idea_for_plan = idea if re.search(r'\d{2,3}\s*bpm', idea, re.I) else f'{idea} {bpm} bpm'
+            midi_arg = Path(request['midi']).resolve(strict=True)
+            score = engine.plan(idea_for_plan, midi_arg, request.get('sample', ()), str(audio_path))
+            if request.get('words'):
+                from craft import fit_words
+                words_val = read_json(request['words']) if isinstance(request['words'], str) else request['words']
+                fit_words(score, words_val)
+            for k in ('lead_db', 'backing_db', 'room', 'timbre'):
+                if k in request and request[k] is not None:
+                    score[k] = request[k]
+        else:
+            lead = request.get('lead')
+            if not lead:
+                beat = 60.0 / bpm
+                lead = [[round(i * beat, 6), 60, round(beat * 0.8, 6), 0.5] for i in range(4)]
+                provenance['lead_is_placeholder'] = True
+            score = normalize(dict(
+                format=1,
+                idea=idea,
+                bpm=bpm,
+                lead=lead,
+                timbre=request.get('timbre', 'bell'),
+                arrangement=[],
+                backing=str(audio_path),
+                lead_db=float(request.get('lead_db', -12 if provenance.get('lead_is_placeholder') else 0)),
+                backing_db=float(request.get('backing_db', -3 if provenance.get('lead_is_placeholder') else -5)),
+                room=float(request.get('room', 0)),
+            ))
+            if request.get('text_tokens'):
+                score['text_tokens'] = list(request['text_tokens'])
+
+        score['source_diffusion'] = provenance
+        score['history'] = [dict(
+            action='diffuse-to-score',
+            mode='backing',
+            source=str(audio_path),
+            model=diff_meta.get('model'),
+        )]
+
+        render_info = None
+        out_dir.mkdir(parents=True, exist_ok=False)
+        if request.get('render', False):
+            import engine
+            render_info = engine.render(score, out_dir, dry=bool(request.get('dry_only', False)))
+        else:
+            dump(out_dir / 'score.json', score)
+
+        return dict(
+            folder=str(out_dir),
+            score_path=str(out_dir / 'score.json'),
+            mode='backing',
+            editable_score=True,
+            bpm=score['bpm'],
+            notes=len(score['lead']),
+            backing=score.get('backing'),
+            digest=digest(score),
+            source_diffusion=provenance,
+            rendered=render_info,
+            next_step_hint='可直接编辑 score.json，或用 preview-revise / revise / render / review 进入精修与主模型评审',
+        )
+
+    from extraction import extract as run_extract
+    extract_req = dict(
+        audio=str(audio_path),
+        mode=request.get('extract_mode', 'mix'),
+        lyrics=lyrics,
+        melody=request.get('melody', 'auto'),
+        recognize=bool(request.get('recognize', True)),
+        device=request.get('device', 'auto'),
+        language=request.get('language', 'zh'),
+    )
+    extract_report = run_extract(extract_req, out_dir)
+    score_file = out_dir / 'score.json'
+    if not score_file.is_file():
+        raise RuntimeError('extract 未生成 score.json（请检查 extract_mode 与 melody 参数）')
+
+    score = load(score_file)
+    score['idea'] = idea
+    score['bpm'] = bpm
+    backing_wav = out_dir / 'backing.wav'
+    if request.get('attach_backing', True) and backing_wav.is_file():
+        score['backing'] = str(backing_wav.resolve())
+        score['arrangement'] = []
+    provenance['extract_mode'] = extract_req['mode']
+    score['source_diffusion'] = provenance
+    score['history'] = [dict(
+        action='diffuse-to-score',
+        mode='extract',
+        source=str(audio_path),
+        model=diff_meta.get('model'),
+        extract_mode=extract_req['mode'],
+    )]
+    dump(score_file, score)
+
+    render_info = None
+    if request.get('render', False):
+        import engine
+        render_dir = out_dir / 'render'
+        render_dir.mkdir(parents=True, exist_ok=False)
+        render_info = engine.render(score, render_dir, dry=bool(request.get('dry_only', False)))
+
+    return dict(
+        folder=str(out_dir),
+        score_path=str(score_file),
+        mode='extract',
+        editable_score=True,
+        bpm=score['bpm'],
+        notes=len(score['lead']),
+        backing=score.get('backing'),
+        digest=digest(score),
+        extract_report=extract_report,
+        source_diffusion=provenance,
+        rendered=render_info,
+        next_step_hint='已从扩散产物提取可编辑 score.json（含旋律/词元与分离伴奏），可用 preview-revise / revise / render / judge 进入精修闭环',
+    )

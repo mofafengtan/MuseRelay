@@ -30,7 +30,9 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 - **局域网 MiniMax-Music3**（`backend: "minimax-music3"`）：直连远端/局域网 HTTP 推理服务（默认 `http://192.168.3.13:8002`，可用 `MUSERELAY_MINIMAX_URL` 覆盖）。
 - **云端 Lyria 4**（默认 `lyria-4`）：走 Gemini Interactions API `v1beta`，支持 `previous_interaction_id` 多轮修订与 `dry_run` 预检。API Key 从环境变量 `GEMINI_API_KEY` / `GOOGLE_API_KEY` 或被忽略的 `local-gemini-key.txt` 读取，严禁入库或进发布包；上传本地参考音频（仅限纯器乐）须显式设置 `confirm_upload=true`。
 
-扩散产物是音频资产（非字音级可编辑谱面），可作为 `backing` 使用或经 `extract` 分析后再进谱面精修，由主模型负责评审。
+扩散产物是音频资产（非字音级可编辑谱面），可用 `python studio.py diffuse-to-score 请求.json --out 新工程目录` 一键转入 MuseRelay 可编辑 `format 1` 谱面闭环：
+- `mode: "backing"`：直接将扩散音频挂为 `backing` 伴奏（自动继承 `diffusion.json` 中的标题与 BPM，可选附带 `midi` / `lead` / `sample` / `render`）；
+- `mode: "extract"`：自动调用 `extract` 分离人声与伴奏、提取旋律与词元（自动回填 `diffusion.json` 的歌词与 BPM）并挂载分离后的 `backing.wav` 到 `score.json`，随后即可走 `preview-revise` / `revise` / `render` / `judge` 精修并由主模型评审。
 
 ## 原生与加速
 

@@ -232,6 +232,104 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertEqual(res['interaction_id'], 'tr_mm_001')
             self.assertEqual((out_live / 'generated.mp3').read_bytes(), fake_mp3)
 
+    def test_diffuse_to_score_backing_extract_and_preview_revise_loop(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            diff_dir = root / 'lyria_take'
+            diff_dir.mkdir()
+            audio = diff_dir / 'generated.mp3'
+            audio.write_bytes(b'ID3\x04\x00mockmp3')
+            dump(diff_dir / 'diffusion.json', dict(
+                model='lyria-4',
+                interaction_id='ix_bridge_01',
+                audio_file='generated.mp3',
+                sha256='abc123',
+                output_text=(
+                    '# Midnight Ride\n'
+                    '> Warm indie pop\n'
+                    '> bpm: 116\n\n'
+                    '## Verse\n'
+                    '晚风吹过霓虹的街角\n'
+                    '耳机里循环着旧歌谣\n'
+                ),
+            ))
+
+            # 1) dry_run via api without audio stack
+            dry_req = root / 'bridge_dry.json'
+            out_never = root / 'never_created'
+            dump(dry_req, dict(source=str(diff_dir), mode='extract', dry_run=True))
+            dry = api.call('diffuse-to-score', dict(request=str(dry_req), out=str(out_never)))
+            self.assertTrue(dry['dry_run'])
+            self.assertEqual(dry['bpm'], 116)
+            self.assertEqual(dry['idea'], 'Midnight Ride')
+            self.assertTrue(dry['lyrics_detected'])
+            self.assertIn('晚风吹过霓虹的街角', dry['lyrics_preview'])
+            self.assertFalse(out_never.exists())
+            code = f"import api,sys;r=api.call('diffuse-to-score',{{'request':{str(dry_req)!r},'out':{str(out_never)!r}}});assert r['dry_run'];assert not {{'numpy','scipy','onnxruntime'}} & set(sys.modules)"
+            subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent, check=True)
+
+            # 2) backing mode -> editable score.json -> preview-revise with expected_digest
+            back_req = root / 'bridge_back.json'
+            out_back = root / 'proj_back'
+            dump(back_req, dict(
+                source=str(diff_dir),
+                mode='backing',
+                lead=[[0.5, 64, 0.5, 1.0], [1.0, 67, 0.5, 0.9]],
+            ))
+            res_back = api.call('diffuse-to-score', dict(request=str(back_req), out=str(out_back)))
+            self.assertTrue(res_back['editable_score'])
+            self.assertEqual(res_back['bpm'], 116)
+            self.assertEqual(res_back['notes'], 2)
+            self.assertEqual(Path(res_back['backing']), audio.resolve())
+            score_back = read_json(out_back / 'score.json')
+            self.assertEqual(score_back['arrangement'], [])
+            self.assertEqual(score_back['source_diffusion']['interaction_id'], 'ix_bridge_01')
+
+            patch_file = root / 'patch.json'
+            dump(patch_file, dict(backing_db=-7))
+            prev = api.call('preview-revise', dict(
+                score=res_back['score_path'],
+                patch=str(patch_file),
+                expected_digest=res_back['digest'],
+            ))
+            self.assertEqual(prev['parent_digest'], res_back['digest'])
+            self.assertIn('backing_db', prev['changed_fields'])
+            with self.assertRaises(FileExistsError):
+                api.call('diffuse-to-score', dict(request=str(back_req), out=str(out_back)))
+
+            # 3) extract mode (mocked extraction.extract) wires backing.wav, bpm, idea, provenance
+            def _fake_extract(req, out_folder):
+                out_folder = Path(out_folder)
+                out_folder.mkdir(parents=True, exist_ok=False)
+                (out_folder / 'backing.wav').write_bytes(b'RIFF0000WAVE')
+                dump(out_folder / 'score.json', dict(
+                    format=1,
+                    bpm=120,
+                    lead=[[0.2, 62, 0.4, 1.0], [0.7, 65, 0.4, 0.95]],
+                    timbre='bell',
+                    lead_db=0,
+                    backing_db=-5,
+                    room=0,
+                    arrangement=[],
+                    text_tokens=['晚', '风'],
+                ))
+                return dict(mode=req['mode'], notes=2, assigned=2, flags=[])
+
+            ext_req = root / 'bridge_ext.json'
+            out_ext = root / 'proj_ext'
+            dump(ext_req, dict(source=str(diff_dir), mode='extract'))
+            fake_mod = types.ModuleType('extraction')
+            fake_mod.extract = _fake_extract
+            with patch.dict(sys.modules, {'extraction': fake_mod}):
+                res_ext = api.call('diffuse-to-score', dict(request=str(ext_req), out=str(out_ext)))
+            self.assertEqual(res_ext['mode'], 'extract')
+            self.assertEqual(res_ext['bpm'], 116)
+            self.assertEqual(Path(res_ext['backing']), (out_ext / 'backing.wav').resolve())
+            score_ext = read_json(out_ext / 'score.json')
+            self.assertEqual(score_ext['idea'], 'Midnight Ride')
+            self.assertEqual(score_ext['text_tokens'], ['晚', '风'])
+            self.assertEqual(score_ext['source_diffusion']['bridge_mode'], 'extract')
+
 
 if __name__ == '__main__':
     unittest.main()
