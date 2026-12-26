@@ -231,6 +231,26 @@ def check(root, cfg, live=False, login=False):
                     reason='login_unconfirmed' if editor_only else 'editor_unavailable')
 
 
+def select_music(client):
+    """Never send a generation prompt to the ordinary text chat."""
+    active = "return buttons().some(b=>/^(Deselect Music|取消选择音乐|取消选中音乐)$/i.test(label(b)))"
+    if client.page(active):
+        return
+    deadline = time.monotonic() + 35
+    wait_for(client, """
+        const menu=buttons().find(b=>/^(Upload & tools|Tools|上传和工具|工具)$/i.test(label(b)));
+        if (!menu)return false;
+        menu.click();return true
+    """, deadline, '未找到工具菜单，未发送')
+    wait_for(client, """
+        const items=[...document.querySelectorAll('gem-menu-item,[role=menuitem]')]
+          .filter(e=>visible(e)&&/^(Create music|创作音乐|生成音乐|制作音乐)$/i.test(e.innerText.trim()));
+        if(items.length!==1)return false;
+        items[0].click();return true
+    """, deadline, '未找到唯一的创作音乐入口，未发送')
+    wait_for(client, active, deadline, '无法确认音乐模式，未发送')
+
+
 def collect(client, body, reference, folder, timeout):
     """The session has a fresh chat. Submit once and accept only a fresh, isolated download."""
     deadline = time.monotonic() + timeout
@@ -291,6 +311,7 @@ def generate(root, cfg, body, meta):
         raise RuntimeError('需要 Firefox 和 websockets>=15，未尝试其他浏览器')
     with session(root, cfg) as client:
         open_gemini(client)
+        select_music(client)
         parent = Path(body['watch_dir'])
         parent.mkdir(parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(dir=parent, prefix='gemini-'))
