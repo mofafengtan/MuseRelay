@@ -1,6 +1,38 @@
-# MuseRelay 网页版音乐生成自动化工作流（Antigravity + Gemini / AI Studio Lyria）
+# MuseRelay 网页版音乐生成自动化工作流（GemLatch / Antigravity + Gemini 网页版 Lyria 3）
 
-当用户希望用 **Google Gemini 网页版**（`https://gemini.google.com/app`）或 **Google AI Studio**（`https://aistudio.google.com/`）的 Lyria 音乐生成能力，而不是直接消耗 API 额度时，按本流程由 Antigravity 浏览器子代理驱动网页生成，并通过 `studio.py web-ingest` 自动接回 MuseRelay 可编辑谱面与主模型评审闭环。
+当用户希望用 **Google Gemini 网页版**（`https://gemini.google.com/app`）生成音乐片段而不消耗 API 额度时，可通过 **GemLatch**（`backend: "gemini-web-lyria3"`）或 **Antigravity 浏览器子代理 + `studio.py web-ingest`** 驱动网页生成，并无缝接回 MuseRelay 可编辑谱面与主模型评审闭环。
+
+> **重要能力边界（Lyria 3 vs Lyria 4）**：
+> 目前 Gemini 网页版内置的音乐生成模型为 **Lyria 3**（约 **30 秒短片段**），支持文生曲、词生曲与图生曲（`reference_image`），**不具备** Lyria 4 API 的以下能力：
+> - 不支持完整长曲生成（`duration > 45` 会被拒绝；长曲请用 `lyria-4` / `ace-step-1.5` / `minimax-music3`）
+> - 不支持 `previous_interaction_id` 多轮音频精修
+> - 不支持固定 `seed`
+> - 不支持参考音频直传（`reference_audio`）
+> - 不支持无损 `wav` 直出（网页导出为 `.mp3` 片段）
+
+## 路径 A：通过 GemLatch 直接派发（推荐）
+
+前提：本机已启动 GemLatch 网关（`3006`）且已登录 Gemini 的 Chrome/Edge 调试窗口（CDP `9222`）在线。
+
+```json
+{
+  "backend": "gemini-web-lyria3",
+  "prompt": "Warm upbeat Mandarin indie pop, acoustic guitar and electric piano, female vocal",
+  "lyrics": "晚风吹过霓虹的街角\n耳机里循环着旧歌谣",
+  "bpm": 116,
+  "dry_run": false
+}
+```
+
+```powershell
+python studio.py diffuse req.json --out <新扩散目录>
+```
+
+- 自动检测本机 `gemlatch.exe`（优先 `GEMLATCH_BIN` 环境变量 → `~/.config/muserelay/config.json` 的 `gemlatch_bin` → `PATH` → 默认安装路径），严禁读取或打印任何 `secret.key` / `lead.key` / `current-mcp-url.txt`。
+- 严格遵守 GemLatch 退出码边界：网关不可达（`10`）、需人工登录/验证码/Allow 确认（`4`）、CDP 不可用（`12`）时立即报错停止，绝不静默回退或绕过人工确认。
+- 若网页已生成但尚未点击卡片下载按钮，按提示下载后直接执行下方 `studio.py web-ingest` 接管入库。
+
+## 路径 B：Antigravity `browser` 子代理 + `studio.py web-ingest`
 
 ## 长效免重复授权机制（参考 `github-ops` / `quarkclouddrive`）
 

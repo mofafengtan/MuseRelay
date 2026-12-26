@@ -433,6 +433,87 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertFalse(rst['minimax_api_key']['configured'])
             self.assertTrue(rst['gemini_api_key']['configured'])
 
+    def test_gemini_web_lyria3_constraints_dry_run_and_mocked_gemlatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dl_dir = root / 'downloads'
+            dl_dir.mkdir()
+            img = root / 'cover.png'
+            img.write_bytes(b'\x89PNG\r\n\x1a\nmock')
+
+            # Rejects Lyria 4-only features clearly
+            for bad_req in (
+                dict(backend='gemini-web', prompt='pop', previous_interaction_id='ix_1'),
+                dict(backend='lyria3-web', prompt='pop', seed=42),
+                dict(backend='gemini-web-lyria3', prompt='pop', reference_audio=str(img)),
+                dict(backend='gemini-web-lyria3', prompt='pop', duration=120),
+                dict(backend='gemini-web-lyria3', prompt='pop', format='wav'),
+                dict(backend='gemini-web-lyria3', prompt='pop', reference_image=str(img)),
+            ):
+                with self.assertRaises(ValueError):
+                    diffusion.build_payload(bad_req)
+
+            # Dry run via api without importing audio stack, with reference_image confirmed
+            req_dry = root / 'gl_dry.json'
+            out_never = root / 'never_created'
+            dump(req_dry, dict(
+                backend='gemini-web',
+                prompt='warm acoustic indie pop',
+                lyrics='晚风吹过霓虹的街角',
+                bpm=116,
+                reference_image=str(img),
+                confirm_upload=True,
+                watch_dir=str(dl_dir),
+                dry_run=True,
+            ))
+            dry = api.call('diffuse', dict(request=str(req_dry), out=str(out_never)))
+            self.assertTrue(dry['dry_run'])
+            self.assertEqual(dry['capabilities']['underlying_model'], 'lyria-3')
+            self.assertTrue(dry['capabilities']['clip_only'])
+            self.assertFalse(dry['capabilities']['supports_multiturn_edit'])
+            self.assertFalse(dry['capabilities']['supports_seed'])
+            self.assertFalse(dry['capabilities']['supports_reference_audio'])
+            self.assertIn('--attach', dry['request_preview']['delegate_args'])
+            self.assertFalse(out_never.exists())
+            code = f"import api,sys;r=api.call('diffuse',{{'request':{str(req_dry)!r},'out':{str(out_never)!r}}});assert r['dry_run'];assert r['capabilities']['underlying_model']=='lyria-3';assert not {{'numpy','scipy','onnxruntime'}} & set(sys.modules)"
+            subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent, check=True)
+
+            # Exit code 10 (gateway_unreachable) and 4 (needs_human) fail closed cleanly
+            out_fail = root / 'fail_out'
+            with patch.object(diffusion, 'find_gemlatch_bin', return_value=('C:/fake/gemlatch.exe', 'env:GEMLATCH_BIN')), \
+                 patch('subprocess.run', return_value=subprocess.CompletedProcess(['gemlatch'], 10, stdout='{"status":"gateway_unreachable"}', stderr='')):
+                with self.assertRaisesRegex(RuntimeError, '退出码 10'):
+                    diffusion.generate(dict(backend='gemini-web-lyria3', prompt='city pop', watch_dir=str(dl_dir)), out_fail)
+            with patch.object(diffusion, 'find_gemlatch_bin', return_value=('C:/fake/gemlatch.exe', 'env:GEMLATCH_BIN')), \
+                 patch('subprocess.run', return_value=subprocess.CompletedProcess(['gemlatch'], 4, stdout='{"status":"needs_human"}', stderr='')):
+                with self.assertRaisesRegex(RuntimeError, '退出码 4'):
+                    diffusion.generate(dict(backend='gemini-web-lyria3', prompt='city pop', watch_dir=str(dl_dir)), out_fail)
+
+            # Mocked successful GemLatch run that downloads an mp3 clip into watch_dir
+            fake_mp3 = b'ID3\x04\x00lyria3webclip'
+            def _fake_gemlatch_run(cmd, **kwargs):
+                (dl_dir / 'lyria3_clip.mp3').write_bytes(fake_mp3)
+                return subprocess.CompletedProcess(
+                    cmd, 0,
+                    stdout='{"task_id":"gl_task_01","status":"completed","web_reply_excerpt":"# Neon Breeze\\n> bpm: 116\\n晚风吹过霓虹的街角"}',
+                    stderr='',
+                )
+
+            out_ok = root / 'gl_ok'
+            with patch.object(diffusion, 'find_gemlatch_bin', return_value=('C:/fake/gemlatch.exe', 'env:GEMLATCH_BIN')), \
+                 patch('subprocess.run', side_effect=_fake_gemlatch_run):
+                res = diffusion.generate(dict(backend='gemini-web', prompt='indie pop', watch_dir=str(dl_dir)), out_ok)
+            self.assertEqual(res['model'], 'gemini-web-lyria3')
+            self.assertEqual(res['transport'], 'gemlatch-cdp')
+            self.assertEqual(res['provenance'], 'web_diffusion_asset')
+            self.assertEqual(res['capabilities']['underlying_model'], 'lyria-3')
+            self.assertEqual((out_ok / 'generated.mp3').read_bytes(), fake_mp3)
+
+            # Chains directly into diffuse-to-score
+            proj = diffusion.to_score(dict(source=str(out_ok), mode='backing'), root / 'gl_proj')
+            self.assertEqual(proj['bpm'], 116)
+            self.assertTrue(proj['editable_score'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -18,6 +19,7 @@ DEFAULT_MODEL = 'lyria-4'
 LYRIA_MODELS = ('lyria-4', 'lyria-3.5', 'lyria-3-pro-preview', 'lyria-3-clip-preview')
 MINIMAX_CLOUD_MODELS = ('music-3.0', 'music-2.6', 'music-2.5', 'music-cover')
 LOCAL_BACKENDS = ('ace-step-1.5', 'minimax-music3')
+WEB_BACKENDS = ('gemini-web-lyria3',)
 BACKEND_ALIASES = {
     'acestep': 'ace-step-1.5',
     'ace-step': 'ace-step-1.5',
@@ -27,18 +29,36 @@ BACKEND_ALIASES = {
     'minimax-cloud': 'music-3.0',
     'minimax-api': 'music-3.0',
     'minimax-3.0': 'music-3.0',
+    'gemini-web': 'gemini-web-lyria3',
+    'lyria3-web': 'gemini-web-lyria3',
+    'lyria-3-web': 'gemini-web-lyria3',
+    'gemlatch-lyria3': 'gemini-web-lyria3',
 }
-SUPPORTED_MODELS = LYRIA_MODELS + MINIMAX_CLOUD_MODELS + LOCAL_BACKENDS
+SUPPORTED_MODELS = LYRIA_MODELS + MINIMAX_CLOUD_MODELS + LOCAL_BACKENDS + WEB_BACKENDS
 API_VERSION = 'v1beta'
 REST_ENDPOINT = f'https://generativelanguage.googleapis.com/{API_VERSION}/interactions'
 DEFAULT_MINIMAX_CLOUD_CN = 'https://api.minimaxi.com/v1/music_generation'
 DEFAULT_MINIMAX_CLOUD_INTL = 'https://api.minimax.io/v1/music_generation'
 DEFAULT_COMFYUI_URL = 'http://127.0.0.1:8188'
 DEFAULT_MINIMAX_URL = 'http://192.168.3.13:8002'
+DEFAULT_GEMINI_WEB_URL = 'https://gemini.google.com/app'
+DEFAULT_GEMLATCH_PORT = 3006
+DEFAULT_GEMLATCH_CDP_PORT = 9222
 DEFAULT_ACE_CHECKPOINT = 'ace_step_1.5_turbo_aio.safetensors'
 DEFAULT_TIMEOUT_S = 300
 KEY_FILE = 'local-gemini-key.txt'
 MINIMAX_KEY_FILE = 'local-minimax-key.txt'
+IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}
+LYRIA3_WEB_CAPABILITIES = {
+    'underlying_model': 'lyria-3',
+    'clip_only': True,
+    'approx_duration_s': 30,
+    'supports_multiturn_edit': False,
+    'supports_seed': False,
+    'supports_reference_audio': False,
+    'supports_reference_image': True,
+    'note': 'Gemini 网页版当前使用 Lyria 3 片段模型（约 30 秒），不支持 Lyria 4 的长曲生成、previous_interaction_id 多轮精修、seed 固定与参考音频直传',
+}
 AUDIO_MIME_MAP = {
     '.wav': 'audio/wav',
     '.mp3': 'audio/mp3',
@@ -200,12 +220,38 @@ def _probe_http(url, timeout=1.0):
         return False
 
 
+def find_gemlatch_bin(env=None):
+    """Locate gemlatch executable from env, user config, PATH, or default Antigravity scratch install."""
+    env = os.environ if env is None else env
+    explicit = (env.get('GEMLATCH_BIN') or '').strip()
+    if explicit:
+        p = Path(explicit).expanduser().resolve()
+        if p.is_file():
+            return str(p), 'env:GEMLATCH_BIN'
+    cfg = load_user_config(env)
+    cfg_bin = (cfg.get('gemlatch_bin') or '').strip() if isinstance(cfg.get('gemlatch_bin'), str) else ''
+    if cfg_bin:
+        p = Path(cfg_bin).expanduser().resolve()
+        if p.is_file():
+            return str(p), 'config:user-config'
+    on_path = shutil.which('gemlatch', path=env.get('PATH'))
+    if on_path:
+        return str(Path(on_path).resolve()), 'path:gemlatch'
+    default_dir = Path.home() / '.gemini' / 'antigravity' / 'scratch' / 'gemlatch'
+    if default_dir.is_dir():
+        for cand in sorted(default_dir.glob('*/gemlatch.exe'), reverse=True):
+            if cand.is_file():
+                return str(cand.resolve()), 'default:antigravity-scratch'
+    return None, None
+
+
 def status(env=None, search_dirs=None, probe_local=False):
     """Report optional diffusion backend readiness without exposing secrets."""
     env = os.environ if env is None else env
     cfg = load_user_config(env) if (search_dirs is None or env.get('MUSERELAY_CONFIG_DIR')) else {}
     key, source = find_api_key(env=env, search_dirs=search_dirs)
     mm_key, mm_source = find_minimax_api_key(env=env, search_dirs=search_dirs)
+    gl_bin, gl_src = find_gemlatch_bin(env=env)
     sdk = bool(importlib.util.find_spec('google.genai'))
     comfy_url = (env.get('MUSERELAY_COMFYUI_URL') or cfg.get('comfyui_url') or DEFAULT_COMFYUI_URL).rstrip('/')
     minimax_url = (env.get('MUSERELAY_MINIMAX_URL') or cfg.get('minimax_url') or DEFAULT_MINIMAX_URL).rstrip('/')
@@ -219,6 +265,8 @@ def status(env=None, search_dirs=None, probe_local=False):
         minimax_cloud_key_configured=bool(mm_key),
         minimax_cloud_key_source=mm_source,
         minimax_cloud_endpoint=_resolve_minimax_cloud_endpoint(env=env),
+        gemlatch_available=bool(gl_bin),
+        gemlatch_source=gl_src,
         transport='google-genai' if sdk else 'urllib-rest',
         api_version=API_VERSION,
         comfyui_url=comfy_url,
@@ -361,8 +409,94 @@ def build_minimax_cloud_payload(request, model='music-3.0'):
     return body
 
 
+def build_gemini_web_lyria3_payload(request):
+    """Build GemLatch delegate payload for Gemini Web Lyria 3 clip generation (strictly enforcing Lyria 3 limits)."""
+    if request.get('previous_interaction_id'):
+        raise ValueError('Gemini 网页版目前为 Lyria 3 片段模型，不支持 Lyria 4 的 previous_interaction_id 多轮音频精修')
+    if 'seed' in request and request['seed'] is not None:
+        raise ValueError('Gemini 网页版目前为 Lyria 3 片段模型，不支持指定 seed')
+    if request.get('reference_audio'):
+        raise ValueError('Gemini 网页版目前为 Lyria 3 片段模型，不支持参考音频直传（如需图生曲请使用 reference_image，或改用 lyria-4 API）')
+    if 'duration' in request and request['duration'] is not None:
+        dur = float(request['duration'])
+        if not (5.0 <= dur <= 45.0):
+            raise ValueError('Gemini 网页版 Lyria 3 仅支持短片段生成（约 30 秒，duration 建议在 5–45 秒内；长曲请使用 lyria-4 / ace-step-1.5 / minimax-music3）')
+    fmt_raw = str(request.get('format', 'mp3')).strip().lower()
+    if fmt_raw not in ('mp3', 'audio/mp3', 'audio/mpeg', 'auto'):
+        raise ValueError('Gemini 网页版 Lyria 3 输出为 MP3 片段（format 请设为 mp3 或 auto，不支持无损 wav 直出）')
+
+    prompt = str(request.get('prompt') or '').strip()
+    lyrics = str(request.get('lyrics') or '').strip()
+    if not prompt and not lyrics:
+        raise ValueError('gemini-web-lyria3 请求必须提供 prompt 或 lyrics')
+
+    bpm = request.get('bpm')
+    bpm_line = f'BPM: {bpm}\n' if bpm is not None else ''
+    web_prompt_parts = [
+        '请使用 Gemini 音乐生成功能（Lyria 3）直接生成一段约 30 秒的音乐片段，无需长篇解释。',
+        f'风格与编曲要求：{prompt}' if prompt else '',
+        bpm_line.strip(),
+        f'歌词：\n{lyrics}' if lyrics else '纯器乐（无人声）',
+    ]
+    web_prompt = '\n'.join(p for p in web_prompt_parts if p)
+
+    ref_img = request.get('reference_image')
+    ref_meta = None
+    attach_args = []
+    if ref_img:
+        if not request.get('confirm_upload', False):
+            raise ValueError('上传本地参考图片到 Gemini 网页版需显式设置 confirm_upload=true')
+        p = Path(ref_img).expanduser().resolve(strict=True)
+        if p.suffix.lower() not in IMAGE_EXTS:
+            raise ValueError(f'参考图片格式不支持: {p.suffix}（支持 png / jpg / webp / gif）')
+        ref_meta = dict(path=str(p), kind='image', bytes=p.stat().st_size)
+        attach_args = ['--attach', str(p), '--attach-any']
+
+    port = int(request.get('port', DEFAULT_GEMLATCH_PORT))
+    cdp_port = int(request.get('cdp_port', DEFAULT_GEMLATCH_CDP_PORT))
+    mode = str(request.get('mode', 'new')).strip().lower()
+    if mode not in ('new', 'continue'):
+        raise ValueError('gemini-web-lyria3 mode 仅支持 new 或 continue')
+
+    args = [
+        'delegate',
+        '--prompt', web_prompt,
+        '--ui-mode', str(request.get('ui_mode', 'chat')),
+        '--port', str(port),
+        '--cdp-port', str(cdp_port),
+        '--allow-text-sentinel',
+        '--format', 'json',
+        '--timeout-sec', str(int(float(request.get('timeout_s', DEFAULT_TIMEOUT_S)))),
+    ]
+    if mode == 'continue':
+        args.append('--continue')
+    else:
+        args.append('--new-chat')
+    if request.get('tab_url'):
+        args.extend(['--tab-url', str(request['tab_url']).strip()])
+    if request.get('web_model'):
+        args.extend(['--web-model', str(request['web_model']).strip()])
+    args.extend(attach_args)
+
+    cfg = load_user_config()
+    watch_dir = str(
+        Path(request.get('watch_dir') or request.get('download_dir') or cfg.get('web_downloads_dir') or (Path.home() / 'Downloads'))
+        .expanduser()
+        .resolve()
+    )
+    body = dict(
+        model='gemini-web-lyria3',
+        underlying_model='lyria-3',
+        web_prompt=web_prompt,
+        delegate_args=args,
+        watch_dir=watch_dir,
+        capabilities=dict(LYRIA3_WEB_CAPABILITIES),
+    )
+    return body, ref_meta
+
+
 def build_payload(request):
-    """Validate request JSON and build backend-specific payload (Lyria 4, MiniMax Cloud, ACE-Step 1.5, LAN MiniMax)."""
+    """Validate request JSON and build backend-specific payload (Lyria 4, MiniMax Cloud, ACE-Step 1.5, LAN MiniMax, Gemini Web Lyria 3)."""
     if not isinstance(request, dict):
         raise ValueError('diffuse 请求须为 JSON 对象')
     model = _normalize_backend(request)
@@ -371,6 +505,17 @@ def build_payload(request):
     timeout_s = float(request.get('timeout_s', DEFAULT_TIMEOUT_S))
     if not (5.0 <= timeout_s <= 1200.0):
         raise ValueError('timeout_s 范围须在 5 至 1200 秒')
+
+    if model == 'gemini-web-lyria3':
+        body, ref_meta = build_gemini_web_lyria3_payload(request)
+        endpoint = str(request.get('tab_url') or DEFAULT_GEMINI_WEB_URL)
+        return body, dict(
+            timeout_s=timeout_s,
+            endpoint=endpoint,
+            output_mime='audio/mpeg',
+            reference=ref_meta,
+            capabilities=dict(LYRIA3_WEB_CAPABILITIES),
+        )
 
     if model == 'ace-step-1.5':
         endpoint = str(request.get('endpoint') or os.environ.get('MUSERELAY_COMFYUI_URL') or DEFAULT_COMFYUI_URL).rstrip('/')
@@ -704,8 +849,68 @@ def _call_minimax_cloud(api_key, endpoint, body, timeout_s):
     )
 
 
+def _call_gemini_web_gemlatch(body, meta, timeout_s):
+    gl_bin, _ = find_gemlatch_bin()
+    if not gl_bin:
+        raise RuntimeError('未找到 gemlatch 可执行文件：请设置 GEMLATCH_BIN 环境变量或通过 studio.py auth 配置 gemlatch_bin')
+    since_epoch = time.time()
+    proc = subprocess.run(
+        [gl_bin, *body['delegate_args']],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=timeout_s + 30,
+    )
+    report = {}
+    out_text = (proc.stdout or '').strip()
+    if out_text:
+        try:
+            report = json.loads(out_text)
+        except json.JSONDecodeError:
+            report = dict(raw_stdout=out_text[:800])
+
+    rc = proc.returncode
+    if rc == 4:
+        raise RuntimeError('GemLatch 需要人工处理（退出码 4：请在 Gemini 浏览器窗口完成登录、验证码或 Allow/Deny 确认后重试）')
+    if rc == 10:
+        raise RuntimeError('GemLatch 网关不可达（退出码 10）：请先启动 GemLatch 网关；禁止静默回退消耗宿主配额')
+    if rc == 12:
+        raise RuntimeError('Chrome/Edge CDP 9222 端口不可用（退出码 12）：请确认已开启调试端口并登录 Gemini 网页版')
+    if rc == 13:
+        raise RuntimeError('Gemini 网页版界面模式或模型不匹配（退出码 13），请检查 --ui-mode / --web-model 设置')
+    if rc == 15:
+        raise RuntimeError(f'Gemini 网页版触发频率限制（退出码 15，retry_after_sec={report.get("retry_after_sec")}），请冷却后重试')
+    if rc not in (0, 7):
+        detail = report.get('message') or report.get('summary') or (proc.stderr or out_text)[:400]
+        raise RuntimeError(f'GemLatch 派发失败（退出码 {rc}）：{detail}')
+
+    watch_dir = body['watch_dir']
+    try:
+        audio_file = _find_latest_web_audio(watch_dir, since_epoch=since_epoch - 2.0)
+    except FileNotFoundError as exc:
+        excerpt = report.get('web_reply_excerpt') or report.get('summary') or ''
+        raise RuntimeError(
+            f'Gemini 网页版已完成响应，但尚未在 {watch_dir} 检测到新下载的音频片段；'
+            f'请在 Gemini 网页卡片点击下载后，运行 studio.py web-ingest 接管入库。'
+            f'{(" 页面摘录: " + str(excerpt)[:200]) if excerpt else ""}'
+        ) from exc
+
+    raw_bytes = audio_file.read_bytes()
+    mime = WEB_EXT_TO_MIME.get(audio_file.suffix.lower(), 'audio/mpeg')
+    return dict(
+        interaction_id=report.get('task_id'),
+        status='completed',
+        output_text=report.get('web_reply_excerpt') or report.get('summary'),
+        mime_type=mime,
+        sample_rate=None,
+        channels=None,
+        audio_bytes=raw_bytes,
+    )
+
+
 def generate(request, out, transport=None):
-    """Generate or multi-turn edit an audio asset via Lyria 4, MiniMax Cloud, local ComfyUI ACE-Step 1.5, or LAN MiniMax."""
+    """Generate or multi-turn edit an audio asset via Lyria 4, MiniMax Cloud, local ComfyUI ACE-Step 1.5, LAN MiniMax, or Gemini Web Lyria 3."""
     model = _normalize_backend(request)
     body, meta = build_payload(request)
     st = status()
@@ -718,9 +923,10 @@ def generate(request, out, transport=None):
             ]
         ready = (
             True if model in LOCAL_BACKENDS
-            else (st['minimax_cloud_key_configured'] if model in MINIMAX_CLOUD_MODELS else st['api_key_configured'])
+            else (st['gemlatch_available'] if model in WEB_BACKENDS
+                  else (st['minimax_cloud_key_configured'] if model in MINIMAX_CLOUD_MODELS else st['api_key_configured']))
         )
-        return dict(
+        res = dict(
             dry_run=True,
             ready=ready,
             backend_status=st,
@@ -730,6 +936,9 @@ def generate(request, out, transport=None):
             reference=meta['reference'],
             note='dry_run 仅校验请求与环境就绪度，未联网、未写入文件',
         )
+        if meta.get('capabilities'):
+            res['capabilities'] = meta['capabilities']
+        return res
 
     out_dir = Path(out).resolve()
     if out_dir.exists():
@@ -743,6 +952,10 @@ def generate(request, out, transport=None):
         chosen = 'minimax-http'
         key_source = None
         parsed = _call_minimax_http(meta['endpoint'], body, meta['timeout_s'])
+    elif model == 'gemini-web-lyria3':
+        chosen = 'gemlatch-cdp'
+        key_source = None
+        parsed = _call_gemini_web_gemlatch(body, meta, meta['timeout_s'])
     elif model in MINIMAX_CLOUD_MODELS:
         mm_key, key_source = find_minimax_api_key()
         if not mm_key:
@@ -775,10 +988,15 @@ def generate(request, out, transport=None):
     api_ver = (
         'comfyui' if model == 'ace-step-1.5'
         else ('minimax-http' if model == 'minimax-music3'
-              else ('v1/music_generation' if model in MINIMAX_CLOUD_MODELS else API_VERSION))
+              else ('gemlatch-web' if model == 'gemini-web-lyria3'
+                    else ('v1/music_generation' if model in MINIMAX_CLOUD_MODELS else API_VERSION)))
+    )
+    prov = (
+        'local_diffusion_asset' if model in LOCAL_BACKENDS
+        else ('web_diffusion_asset' if model in WEB_BACKENDS else 'external_diffusion_asset')
     )
     record = dict(
-        provenance='local_diffusion_asset' if model in LOCAL_BACKENDS else 'external_diffusion_asset',
+        provenance=prov,
         editable_score=False,
         model=model,
         api_version=api_ver,
@@ -798,6 +1016,8 @@ def generate(request, out, transport=None):
         reference=meta['reference'],
         next_step_hint='可将生成音频用作 backing 伴奏，或经 extract 分离/扒谱后再进入谱面精修；由主模型结合实听与 judge/review 完成评审',
     )
+    if meta.get('capabilities'):
+        record['capabilities'] = meta['capabilities']
     dump(out_dir / 'diffusion.json', record)
     return dict(folder=str(out_dir), audio_path=str(audio_path), **record)
 
@@ -1088,7 +1308,9 @@ def ingest_web(request, out):
         raise ValueError('web-ingest 必须提供 audio 文件路径或 watch_dir 下载目录')
 
     platform = str(request.get('platform', 'gemini-web')).strip() or 'gemini-web'
-    model = str(request.get('model', 'lyria-web')).strip() or 'lyria-web'
+    default_web_model = 'lyria-3-web' if platform == 'gemini-web' else 'lyria-web'
+    model = str(request.get('model') or default_web_model).strip() or default_web_model
+    is_lyria3_web = (platform == 'gemini-web') or ('lyria-3' in model.lower()) or ('lyria3' in model.lower())
     title = str(request.get('title', '')).strip() or None
     prompt = str(request.get('prompt', '')).strip() or None
     lyrics = str(request.get('lyrics', '')).strip() or None
@@ -1170,6 +1392,7 @@ def ingest_web(request, out):
         prompt=prompt,
         output_text=output_text,
         reference=None,
+        capabilities=dict(LYRIA3_WEB_CAPABILITIES) if is_lyria3_web else None,
         next_step_hint='可用 read_file 实听并结合 studio.py analyze 评审，或通过 diffuse-to-score 转入可编辑 format 1 谱面精修',
     )
     dump(out_dir / 'diffusion.json', record)
@@ -1207,7 +1430,7 @@ def auth(request=None, env=None):
 
     if action == 'set':
         updated = []
-        for field in ('proxy', 'comfyui_url', 'minimax_url', 'web_profile_dir', 'web_downloads_dir'):
+        for field in ('proxy', 'comfyui_url', 'minimax_url', 'web_profile_dir', 'web_downloads_dir', 'gemlatch_bin'):
             if field in req:
                 val = req[field]
                 if val is None or (isinstance(val, str) and not val.strip()):
@@ -1286,6 +1509,7 @@ def auth(request=None, env=None):
 
     g_key, g_src = find_api_key(env=env)
     m_key, m_src = find_minimax_api_key(env=env)
+    gl_bin, gl_src = find_gemlatch_bin(env=env)
     profile_dir = Path(cfg.get('web_profile_dir') or default_profile).expanduser().resolve()
     downloads_dir = Path(cfg.get('web_downloads_dir') or default_downloads).expanduser().resolve()
     return dict(
@@ -1294,6 +1518,7 @@ def auth(request=None, env=None):
         config_exists=cfg_file.is_file(),
         gemini_api_key=dict(configured=bool(g_key), source=g_src),
         minimax_api_key=dict(configured=bool(m_key), source=m_src),
+        gemlatch=dict(available=bool(gl_bin), source=gl_src),
         proxy=find_proxy(env),
         comfyui_url=(env.get('MUSERELAY_COMFYUI_URL') or cfg.get('comfyui_url') or DEFAULT_COMFYUI_URL).rstrip('/'),
         minimax_url=(env.get('MUSERELAY_MINIMAX_URL') or cfg.get('minimax_url') or DEFAULT_MINIMAX_URL).rstrip('/'),
