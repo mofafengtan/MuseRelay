@@ -3,7 +3,7 @@ name: muserelay
 description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把口语灵感、抽象听感或曲风做成原创音乐小样、用采样和 MIDI 做音 MAD 二创，从素材自动分离人声、中文语音识别与强制对齐、扒谱分词、自动建音色库、适配读音、导入 OpenUtau 经典音源，整篇歌词配唱、扒谱、调音，按听感反馈另存改版。适用于 MuseRelay、作曲编曲、采样调音和无听觉模型的本地音频检查。
 ---
 
-# MuseRelay 0.9.6
+# MuseRelay 0.9.7
 
 局部修改、自动优化、律动及聚类先读 [修订与验收](REFINE.md)。保留底稿的 voice_gain。
 
@@ -26,12 +26,12 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 
 需要扩散模型快速生成伴奏小样、灵感原型或进行多轮编曲改稿时，可用 `python studio.py diffuse 请求.json --out 新目录`：
 - **MiniMax 官方云端 API**（`backend: "minimax-cloud"` 或 `model: "music-3.0"` / `music-2.6` / `music-2.5` / `music-cover`）：默认走国内 `https://api.minimaxi.com/v1/music_generation`（设 `region: "intl"` 切国际站 `api.minimax.io`），支持 `hex` 内联与 `url` 下载；Key 从环境变量 `MINIMAX_API_KEY` 或被忽略的 `local-minimax-key.txt` 读取。
-- **本地 ACE-Step 1.5**（`backend: "ace-step-1.5"`）：直连本机 ComfyUI REST API（默认 `http://127.0.0.1:8188`，可用 `MUSERELAY_COMFYUI_URL` 覆盖，零 API 费用，完全离线）。
+- **本地 ACE-Step 1.5** 走 ComfyUI REST。实际请求可按需启动已配置的本机服务，使用 MUSERELAY_COMFYUI_DIR 或用户配置 comfyui_dir。auto_start 设为 false 可禁用。
 - **局域网 MiniMax-Music3**（`backend: "minimax-music3"`）：直连本机或局域网 HTTP 推理服务（默认 `http://127.0.0.1:8002`，可用 `MUSERELAY_MINIMAX_URL` 或 `~/.config/muserelay/config.json` 的 `minimax_url` 覆盖）。
-- **Gemini 网页版 Lyria 3（经 GemLatch）**（`backend: "gemini-web-lyria3"` 或别名 `gemini-web` / `lyria3-web`）：通过本机 GemLatch（CDP 9222 + 网关 3006）向已登录的 Gemini 网页版派发 **Lyria 3 约 30 秒音乐片段**生成（零 API 计费，支持文生曲/词生曲与 `reference_image` 图生曲），完成后自动接管下载或配合 `web-ingest` 入库。**注意边界**：Gemini 网页版当前为 **Lyria 3 片段模型**，**不具备** Lyria 4 的长曲完整编排、`previous_interaction_id` 多轮音频精修、`seed` 固定与参考音频直传（传这些参数会被显式拒绝）。
+- **Gemini 网页版** 使用 Firefox WebDriver BiDi 和独立配置目录。先读 [Firefox 工作流](WEB_WORKFLOW.md)。仅限 Firefox，禁止调用 Edge、默认浏览器和 CDP。遇登录、授权或验证码由本人完成。仅在用户授权后生成或上传。
 - **云端 Lyria 4**（默认 `lyria-4`）：走 Gemini Interactions API `v1beta`，支持长曲生成、`previous_interaction_id` 多轮修订与 `dry_run` 预检。API Key 从环境变量 `GEMINI_API_KEY` / `GOOGLE_API_KEY`、共享配置 `~/.config/muserelay/config.json` 或被忽略的 `local-gemini-key.txt` 读取，严禁入库或进发布包；上传本地参考音频（仅限纯器乐）须显式设置 `confirm_upload=true`。
-- **共享长效凭据与代理（`studio.py auth`）**：参考本地 `github-ops` / `quarkclouddrive` 的用户级配置模式，统一在 `~/.config/muserelay/config.json` 保存 `gemini_api_key`、`minimax_api_key`、`proxy`、`comfyui_url`、`minimax_url` 与持久化网页目录（`web-profile` / `web-downloads`），同一用户下 Antigravity / Codex / CLI 共享免重复配置；运行 `python studio.py auth` 查看状态，或 `{"action":"migrate"}` 一键迁移旧 `local-*.txt`（输出永不打印明文密钥）。
-- **网页版自动化（Gemini / AI Studio Lyria）**：需要通过网页版生成并接入工作流时，先读 [网页版自动化工作流](WEB_WORKFLOW.md)。由 Antigravity `browser` 子代理驱动网页生成与下载（遇登录/验证码暂停交用户处理），随后用 `python studio.py web-ingest 请求.json --out 新目录` 规范入库并可选一键链式转谱。
+- **共享配置** 使用 studio.py auth 管理用户目录下的密钥、代理、服务端点、comfyui_dir、firefox_bin 和 web_downloads_dir。不得记录或打包密钥。
+- **验收** 运行 python studio.py backends 检查本地与局域网服务。doctor 和 dry_run 只检查配置。使用 --request 指定 evidence 目录数组复验实际产物，详见 [接口说明](INTERFACES.md)。
 
 扩散产物是音频资产（非字音级可编辑谱面），可用 `python studio.py diffuse-to-score 请求.json --out 新工程目录` 一键转入 MuseRelay 可编辑 `format 1` 谱面闭环：
 - `mode: "backing"`：直接将扩散音频挂为 `backing` 伴奏（自动继承 `diffusion.json` 中的标题与 BPM，可选附带 `midi` / `lead` / `sample` / `render`）；

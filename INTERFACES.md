@@ -1,4 +1,4 @@
-# MuseRelay 0.9.6 调用与工程约定
+# MuseRelay 0.9.7 调用与工程约定
 
 按宿主安装对应运行副本（Antigravity 位于 `~/.agents/skills/muserelay`，Codex 位于 `~/.codex/skills/muserelay`，均由开发仓 `release.py sync-install --host all` 同步，严禁在安装副本中独立改源码）。日常默认由 Agent 执行本地 CLI。无需启动服务、配置额外模型密钥或安装 MCP。所有入口只适用于可信本地工程和素材。外部宿主若以后开放远程调用，必须自行校验文件访问范围和调用权限。
 
@@ -63,3 +63,12 @@ change.json 可以是 {"backing_db":-3}。原有 sing、analyze、transcribe、b
     {"id":2,"name":"review","arguments":{"folder":"v1"}}
 
 返回字段包含 id、ok 和 result 或 error。串行执行，一条失败后可继续。每次调用沿用启动目录，输入使用本地文件路径，不把音频编码塞进请求。关闭输入或空闲达到 1 到 3600 秒的指定时限后退出。不会中断正在执行的渲染。没有端口、开机启动或后台守护服务。
+
+## 0.9.7 后端检查
+
+- python studio.py doctor 和 diffuse 的 dry_run 不发起服务请求。旧客户端需将 dry_run.ready 改为读取 configured，ready 在没有实际探测时为空。
+- python studio.py backends 检查 ACE-Step 和局域网 MiniMax，不启动服务、不提交生成、不请求云端。可配 --request 文件，内容如 {"start_ace":true,"firefox":"local","evidence":["D:/music/take1"]}。均为可选项。Firefox 另有 off、live、login，详见 WEB_WORKFLOW.md。
+- configured 表示端点、浏览器依赖或密钥存在。online 表示实测服务响应。ready 表示节点和模型检查通过。generation_verified 表示指定输出已完成、通过解码且包含非静音数据。null 表示未验证。历史记录与当前在线状态独立。该检查不评估音质，也不代替主模型实听。
+- evidence 接受此版本五个主后端以当前端点生成的目录。校验 diffusion.json、模型与端点、输出文件名、SHA-256 和音频。未经验证的导入、旧记录、不同端点或被改动的文件会被拒绝。它是本地一致性检查，不提供第三方签名认证。
+- 实际 ACE-Step 请求默认 auto_start 为 true。使用 studio.py auth --request 设置 {"action":"set","comfyui_dir":"D:/ComfyUI"} 或环境变量 MUSERELAY_COMFYUI_DIR，目录须包含 main.py 和 venv 解释器。仅在本机回环 HTTP 高端口明确拒绝连接时启动，禁用自定义节点和自动开网页，最多等待约 120 秒。日志在用户配置目录的 comfyui-start.log。启动失败检查 reason。已有服务不会被重启，局域网服务不会被远程启动。
+- 运行时端点依次使用请求、环境变量、共享配置和默认值。请求不可指定可执行文件。验证 Firefox 本地下载模拟时设置 MUSERELAY_TEST_FIREFOX=1，运行 python -m unittest discover -v。
