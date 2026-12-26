@@ -1,4 +1,4 @@
-# MuseRelay 0.9.5 调用与工程约定
+# MuseRelay 0.9.6 调用与工程约定
 
 按宿主安装对应运行副本（Antigravity 位于 `~/.agents/skills/muserelay`，Codex 位于 `~/.codex/skills/muserelay`，均由开发仓 `release.py sync-install --host all` 同步，严禁在安装副本中独立改源码）。日常默认由 Agent 执行本地 CLI。无需启动服务、配置额外模型密钥或安装 MCP。所有入口只适用于可信本地工程和素材。外部宿主若以后开放远程调用，必须自行校验文件访问范围和调用权限。
 
