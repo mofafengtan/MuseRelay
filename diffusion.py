@@ -466,7 +466,7 @@ def build_gemini_web_lyria3_payload(request):
         ref_meta = dict(path=str(p), kind='image', bytes=p.stat().st_size)
 
     if str(request.get('browser', 'firefox')).lower() != 'firefox' or any(
-            k in request for k in ('tab_url', 'cdp_port', 'gemlatch_bin', 'port', 'endpoint', 'firefox_bin')
+            k in request for k in ('tab_url', 'cdp_port', 'gemlatch_bin', 'port', 'endpoint', 'firefox_bin', 'firefox_profile_name', 'profile')
     ) or request.get('mode', 'new') != 'new':
         raise ValueError('Gemini Web 仅支持专用 Firefox 新对话，不接受其他浏览器、外部地址或调试端口')
     cfg = load_user_config()
@@ -1373,7 +1373,7 @@ def auth(request=None, env=None):
 
     if action == 'set':
         updated = []
-        for field in ('proxy', 'comfyui_url', 'minimax_url', 'web_profile_dir', 'web_downloads_dir', 'firefox_bin', 'comfyui_dir'):
+        for field in ('proxy', 'comfyui_url', 'minimax_url', 'web_profile_dir', 'web_downloads_dir', 'firefox_bin', 'firefox_profile_name', 'comfyui_dir'):
             if field in req:
                 val = req[field]
                 if val is None or (isinstance(val, str) and not val.strip()):
@@ -1465,7 +1465,8 @@ def auth(request=None, env=None):
         proxy=find_proxy(env),
         comfyui_url=(env.get('MUSERELAY_COMFYUI_URL') or cfg.get('comfyui_url') or DEFAULT_COMFYUI_URL).rstrip('/'),
         minimax_url=(env.get('MUSERELAY_MINIMAX_URL') or cfg.get('minimax_url') or DEFAULT_MINIMAX_URL).rstrip('/'),
-        firefox_profile_dir=str(cfg_dir / 'firefox-profile'),
+        firefox_profile_name=env.get('MUSERELAY_FIREFOX_PROFILE') or cfg.get('firefox_profile_name'),
+        firefox_profile_dir=None if env.get('MUSERELAY_FIREFOX_PROFILE') or cfg.get('firefox_profile_name') else str(cfg_dir / 'firefox-profile'),
         web_profile_dir=str(profile_dir),
         web_profile_exists=profile_dir.is_dir(),
         web_downloads_dir=str(downloads_dir),

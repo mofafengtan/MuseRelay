@@ -1,6 +1,10 @@
 # MuseRelay 0.9.7 · Firefox 网页音乐
 
-Gemini 网页只使用 Firefox。驱动采用 WebDriver BiDi，连接到新启动的专用 Firefox 实例，不调用默认浏览器、Edge、CDP 或 GemLatch。关闭此实例不影响日常窗口。旧的 gemlatch-lyria3 名称仅兼容请求路由，也走 Firefox。
+Gemini 网页只使用 Firefox。驱动采用 WebDriver BiDi，连接到新启动的 Firefox 实例，不调用默认浏览器、Edge、CDP 或 GemLatch。默认使用独立配置。旧的 gemlatch-lyria3 名称仅兼容请求路由，也走 Firefox。
+
+## 复用 Windows 现有登录
+
+使用环境变量 MUSERELAY_FIREFOX_PROFILE 指定 profiles.ini 中唯一的配置名（例如 default-release），仅对该进程生效。也可通过 auth 设置 firefox_profile_name。优先使用环境变量，清除两项可恢复默认隔离模式。请先保存工作并正常退出该配置的 Firefox。在会话结束前不要在自动化窗口中处理其他任务，结束时会正常关闭该实例。配置占用时返回 profile_busy。Firefox 自行读取并维护登录状态，MuseRelay 不复制 Cookie。已有登录过期、隐私模式或浏览器退出时清理站点数据都可能导致需要重新登录。
 
 ## 首次使用
 

@@ -13,6 +13,21 @@ import firefox_music as ff
 
 
 class FirefoxTests(unittest.TestCase):
+    def test_existing_profile(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            profile = root/'Profiles'/'sample'
+            profile.mkdir(parents=True)
+            (profile/'prefs.js').touch()
+            ini = root/'profiles.ini'
+            ini.write_text('[Profile0]\nName=work\nPath=Profiles/sample\nIsRelative=1\n')
+            self.assertEqual(ff.registered_profile('work',ini), profile.resolve())
+            with self.assertRaises(RuntimeError):
+                ff.registered_profile(str(profile),ini)
+            with patch.object(Path,'open',side_effect=PermissionError):
+                with self.assertRaisesRegex(RuntimeError,'profile_busy'):
+                    ff.check_idle(profile)
+
     def test_firefox_only(self):
         with tempfile.TemporaryDirectory() as d:
             other = Path(d, 'msedge.exe')
@@ -37,7 +52,7 @@ class FirefoxTests(unittest.TestCase):
             folder = root / 'job'
             folder.mkdir()
             (root / 'unrelated.mp3').write_bytes(b'ignored')
-            with ff.session(root, {}, headless=True) as c:
+            with patch.dict(os.environ, {'MUSERELAY_FIREFOX_PROFILE':''}), ff.session(root, {}, headless=True) as c:
                 c.navigate('data:text/html;charset=utf-8,' + urllib.parse.quote(html))
                 with self.assertRaisesRegex(RuntimeError, 'needs_human'):
                     c.page('return true')

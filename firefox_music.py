@@ -1,5 +1,6 @@
 """Firefox-only music transport. No default browser, CDP or external dispatcher."""
 from contextlib import contextmanager, suppress
+import configparser
 import importlib.util
 import json
 import os
@@ -75,8 +76,41 @@ class BiDi:
                                ")return 'wrong_origin';" + HELPERS + code + "})()")
         value = result.get('value')
         if value in ('wrong_origin', 'needs_human'):
-            raise RuntimeError('needs_human: 请在专用 Firefox 完成登录或验证，未自动操作授权')
+            raise RuntimeError('needs_human: 请在Firefox 完成登录或验证，未自动操作授权')
         return value
+
+
+def registered_profile(name, registry=None):
+    """Resolve one exact Firefox profile name. Never accept an arbitrary directory."""
+    if registry is None:
+        if os.name != 'nt':
+            raise RuntimeError('现有配置模式目前仅支持 Windows Firefox')
+        registry = Path(os.environ['APPDATA']) / 'Mozilla/Firefox/profiles.ini'
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(registry, encoding='utf-8-sig')
+    matches = [ini[k] for k in ini.sections()
+               if k.startswith('Profile') and ini[k].get('Name') == name]
+    if len(matches) != 1:
+        raise RuntimeError('Firefox 配置名称不存在或不唯一')
+    entry = matches[0]
+    path = Path(entry['Path'])
+    if entry.getboolean('IsRelative', fallback=True):
+        if path.is_absolute() or '..' in path.parts:
+            raise RuntimeError('Firefox 相对路径异常')
+        path = registry.parent / path
+    if not path.is_absolute() or not (path / 'prefs.js').is_file():
+        raise RuntimeError('Firefox 配置未初始化')
+    return path.resolve(strict=True)
+
+
+def check_idle(profile):
+    try:
+        with (profile / 'parent.lock').open('rb'):
+            pass
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise RuntimeError('profile_busy: 请正常退出使用该配置的 Firefox 后重试') from exc
 
 
 @contextmanager
@@ -88,9 +122,13 @@ def session(root, cfg, *, headless=False):
     exe = binary(os.environ, cfg)
     if not exe:
         raise RuntimeError('未找到 Firefox，请配置 firefox_bin')
-    profile = root / 'firefox-profile'
+    name = os.environ.get('MUSERELAY_FIREFOX_PROFILE') or cfg.get('firefox_profile_name')
+    profile = registered_profile(name) if name else root / 'firefox-profile'
     with exclusive(root / 'firefox.lock'):
-        profile.mkdir(exist_ok=True)
+        if name:
+            check_idle(profile)
+        else:
+            profile.mkdir(exist_ok=True)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -110,7 +148,7 @@ def session(root, cfg, *, headless=False):
                 except (OSError, WebSocketException):
                     time.sleep(0.25)
             if not ws:
-                raise RuntimeError('Firefox BiDi 启动失败，请检查专用配置目录是否已被占用')
+                raise RuntimeError('Firefox BiDi 启动失败，请检查配置目录是否已被占用')
             client = BiDi(ws)
             resp = client.call('session.new', capabilities={'alwaysMatch': {'browserName': 'firefox'}})
             caps = resp['capabilities']
@@ -132,8 +170,9 @@ def session(root, cfg, *, headless=False):
             try:
                 proc.wait(timeout=6)
             except subprocess.TimeoutExpired:
-                proc.terminate()
-                proc.wait(timeout=5)
+                if not name:
+                    proc.terminate()
+                    proc.wait(timeout=5)
 
 
 HELPERS = r"""
@@ -244,7 +283,7 @@ def collect(client, body, reference, folder, timeout):
                 return data
             previous = info
         time.sleep(0.8)
-    raise RuntimeError('已发送，未收到唯一完整 MP3。勿重复生成，请在专用 Firefox 核对对话并用 web-ingest 入库')
+    raise RuntimeError('已发送，未收到唯一完整 MP3。勿重复生成，请在Firefox 核对对话并用 web-ingest 入库')
 
 
 def generate(root, cfg, body, meta):
