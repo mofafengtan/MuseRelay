@@ -268,6 +268,7 @@ def collect(client, body, reference, folder, timeout):
         wait_for(client, "return !!pick('img[src^=\"blob:\"],img[src^=\"data:image\"],.attachment-preview')",
                  min(deadline, time.monotonic()+30), '无法确认图片预览，未发送')
     prompt = json.dumps(body['web_prompt'])
+    live = body.get('browser') == 'firefox'
     if not client.page("""
         const e=editor(); e.focus();
         const text=""" + prompt + """;
@@ -278,12 +279,30 @@ def collect(client, body, reference, folder, timeout):
         return norm(e.value??e.innerText)===norm(text)
     """):
         raise RuntimeError('无法确认文本，未发送')
+    if live:
+        # Let the rich-text editor commit its pending updates before clicking.
+        time.sleep(2)
+        if not client.page("return buttons().some(b=>/^(Deselect Music|取消选择音乐|取消选中音乐)$/i.test(label(b)))"):
+            raise RuntimeError('输入后音乐模式已退出，未发送')
     wait_for(client, """
         const send=buttons().filter(b=>/^(send|send message|send prompt|submit|发送|发送消息|提交)$/i.test(label(b)));
         if(send.length!==1 || send[0].disabled || send[0].getAttribute('aria-disabled')==='true')return false;
         send[0].click();return true
     """, min(deadline, time.monotonic()+15), '未找到唯一可用的发送按钮，未发送')
+    if live:
+        wait_for(client, """
+            const w=document.querySelector('chat-window');
+            const empty=!((editor()?.innerText || editor()?.value || '').trim());
+            return !!w && empty && (buttons().some(b=>w.contains(b)&&
+                /^(Stop response|Copy prompt|停止回答|停止生成|复制提示词)$/i.test(label(b))) || !!w.querySelector('model-response'))
+        """, time.monotonic()+25, '点击后未确认受理，先检查会话，不自动重发')
+        deadline = time.monotonic() + timeout
+    return receive_audio(client, folder, deadline)
+
+
+def receive_audio(client, folder, deadline):
     clicked = False
+    format_selected = False
     previous = None
     while time.monotonic() < deadline:
         if not clicked:
@@ -291,6 +310,13 @@ def collect(client, body, reference, folder, timeout):
               const items=download();
               if(items.length!==1 || items[0].disabled)return false;
               items[0].click();return true
+            """)
+        if clicked and not format_selected:
+            format_selected = client.page("""
+                const mp3=buttons().filter(b=>/^(Audio only|仅音频|仅下载音频)/i.test(label(b))
+                    && /mp3/i.test(label(b)+' '+b.innerText));
+                if(mp3.length!==1||mp3[0].disabled)return false;
+                mp3[0].click();return true
             """)
         files = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
         if len(files) == 1 and files[0].suffix.lower() == '.mp3':
@@ -303,7 +329,9 @@ def collect(client, body, reference, folder, timeout):
                 return data
             previous = info
         time.sleep(0.8)
-    raise RuntimeError('已发送，未收到唯一完整 MP3。勿重复生成，请在Firefox 核对对话并用 web-ingest 入库')
+    if clicked:
+        raise RuntimeError('已找到下载按钮，但未收到完整 MP3。请核对音频格式菜单，不要重新生成')
+    raise RuntimeError('网页已受理，等待生成或连接超时。请回查原对话，不要重新生成')
 
 
 def generate(root, cfg, body, meta):
@@ -312,6 +340,7 @@ def generate(root, cfg, body, meta):
     with session(root, cfg) as client:
         open_gemini(client)
         select_music(client)
+        time.sleep(3)
         parent = Path(body['watch_dir'])
         parent.mkdir(parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(dir=parent, prefix='gemini-'))

@@ -44,8 +44,9 @@ class FirefoxTests(unittest.TestCase):
             '-f','lavfi','-i','anullsrc','-t','0.2','-f','mp3','pipe:1'])
         html = """<meta charset="utf-8"><textarea aria-label="Prompt"></textarea>
         <button onclick="if(document.querySelector('textarea').value.includes('测试')) {
-          this.hidden=true; document.querySelector('a').hidden=false; }">Send</button>
-        <a hidden download="fixture.mp3" href="data:audio/mpeg;base64,%s">Download audio</a>
+          this.hidden=true; this.nextElementSibling.hidden=false; }">Send</button>
+        <button hidden onclick="this.hidden=true;document.querySelector('a').hidden=false">Download track</button>
+        <a hidden download="fixture.mp3" href="data:audio/mpeg;base64,%s">Audio only MP3 track</a>
         """ % base64.b64encode(silence).decode()
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
