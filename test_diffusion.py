@@ -412,12 +412,12 @@ class DiffusionLyria4Tests(unittest.TestCase):
             mig = diffusion.auth(dict(
                 action='migrate',
                 search_dirs=[str(legacy_dir)],
-                proxy='http://192.168.3.13:1082',
+                proxy='http://127.0.0.1:7890',
             ), env=env)
             self.assertTrue(mig['config_exists'])
             self.assertTrue(mig['gemini_api_key']['configured'])
             self.assertEqual(mig['gemini_api_key']['source'], 'config:user-config')
-            self.assertEqual(mig['proxy'], 'http://192.168.3.13:1082')
+            self.assertEqual(mig['proxy'], 'http://127.0.0.1:7890')
             # Never expose raw secrets in auth output
             self.assertNotIn('secret-gemini-paid-xyz', str(mig))
             self.assertNotIn('secret-minimax-abc', str(mig))
@@ -425,7 +425,7 @@ class DiffusionLyria4Tests(unittest.TestCase):
             # Another agent/skill dir with NO local-gemini-key.txt still finds the shared key & proxy
             key, src = diffusion.find_api_key(env=env)
             self.assertEqual((key, src), ('secret-gemini-paid-xyz', 'config:user-config'))
-            self.assertEqual(diffusion.find_proxy(env=env), 'http://192.168.3.13:1082')
+            self.assertEqual(diffusion.find_proxy(env=env), 'http://127.0.0.1:7890')
 
             # Reset clears selected fields cleanly
             rst = diffusion.auth(dict(action='reset', keys=['proxy', 'minimax_api_key']), env=env)

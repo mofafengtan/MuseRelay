@@ -49,7 +49,7 @@ MuseRelay 在用户级目录 `~/.config/muserelay/` 统一保存共享配置与�
 python studio.py auth
 
 # 一键迁移旧版技能目录里的 local-gemini-key.txt / local-minimax-key.txt 到共享配置
-# req.json: {"action": "migrate", "proxy": "http://192.168.3.13:1082"}
+# req.json: {"action": "migrate", "proxy": "http://127.0.0.1:7890"}
 python studio.py auth --request req.json
 ```
 
