@@ -129,7 +129,7 @@ class PackageTests(unittest.TestCase):
                 res = release.package(repo, stage, out)
             self.assertEqual(res['version'], '9.9.9')
             with zipfile.ZipFile(res['source']['path']) as z:
-                self.assertEqual({n for n in z.namelist()}, {f'MuseRelay/{r}' for r in tracked})
+                self.assertEqual({n for n in z.namelist()}, {f'MuseRelay/{r}' for r in tracked if r != 'AGENTS.md'})
                 self.assertIsNone(z.testzip())
             with zipfile.ZipFile(res['win_x64']['path']) as z:
                 names = set(z.namelist())

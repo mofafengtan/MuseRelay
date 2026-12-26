@@ -224,7 +224,7 @@ def package(repo=ROOT, stage=None, out=None, version=None, allow_dirty=False):
     tracked = git_files(repo)
     for rel in tracked:
         check_archive_name(rel)
-    source_entries = {f'MuseRelay/{rel}': (repo / rel).read_bytes() for rel in tracked}
+    source_entries = {f'MuseRelay/{rel}': (repo / rel).read_bytes() for rel in tracked if Path(rel).name != "AGENTS.md"}
 
     verify_sha256(stage)
     runtime_rel = [rel for rel in tracked if rel not in RUNTIME_EXCLUDE]
