@@ -156,7 +156,7 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertEqual(dry['request_preview']['prompt']['3']['class_type'], 'TextEncodeAceStepAudio1.5')
             self.assertFalse(out_ace.exists())
 
-            with patch.object(diffusion, '_call_comfyui', return_value=dict(
+            with patch.object(diffusion.health, 'ensure_ace', return_value={'ready': True}), patch.object(diffusion, '_call_comfyui', return_value=dict(
                 interaction_id='comfy_01', status='completed', output_text=None,
                 mime_type='audio/flac', sample_rate=48000, channels=2, audio_bytes=fake_flac,
             )):

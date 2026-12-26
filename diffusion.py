@@ -1,5 +1,6 @@
 """Optional diffusion music backends: Lyria 4 (cloud), ACE-Step 1.5 (local ComfyUI), MiniMax-Music3 (LAN HTTP)."""
 import base64
+import backend_health as health
 import hashlib
 import importlib.util
 import json
@@ -252,7 +253,7 @@ def status(env=None, search_dirs=None, probe_local=False):
     key, source = find_api_key(env=env, search_dirs=search_dirs)
     mm_key, mm_source = find_minimax_api_key(env=env, search_dirs=search_dirs)
     gl_bin, gl_src = find_gemlatch_bin(env=env)
-    sdk = bool(importlib.util.find_spec('google.genai'))
+    sdk = bool(importlib.util.find_spec('google') and importlib.util.find_spec('google.genai'))
     comfy_url = (env.get('MUSERELAY_COMFYUI_URL') or cfg.get('comfyui_url') or DEFAULT_COMFYUI_URL).rstrip('/')
     minimax_url = (env.get('MUSERELAY_MINIMAX_URL') or cfg.get('minimax_url') or DEFAULT_MINIMAX_URL).rstrip('/')
     cfg_dir = user_config_dir(env)
@@ -269,6 +270,7 @@ def status(env=None, search_dirs=None, probe_local=False):
         gemlatch_source=gl_src,
         transport='google-genai' if sdk else 'urllib-rest',
         api_version=API_VERSION,
+        comfyui_autostart_available=bool(health.comfy_install(env, cfg)),
         comfyui_url=comfy_url,
         minimax_url=minimax_url,
         user_config_dir=str(cfg_dir),
@@ -518,13 +520,13 @@ def build_payload(request):
         )
 
     if model == 'ace-step-1.5':
-        endpoint = str(request.get('endpoint') or os.environ.get('MUSERELAY_COMFYUI_URL') or DEFAULT_COMFYUI_URL).rstrip('/')
+        endpoint = str(request.get('endpoint') or os.environ.get('MUSERELAY_COMFYUI_URL') or load_user_config().get('comfyui_url') or DEFAULT_COMFYUI_URL).rstrip('/')
         wf = build_ace_workflow(request)
         fmt = str(request.get('format', 'flac')).lower()
         return dict(model=model, prompt=wf), dict(timeout_s=timeout_s, endpoint=endpoint, output_mime=FORMAT_TO_MIME.get(fmt, 'audio/flac'), reference=None)
 
     if model == 'minimax-music3':
-        endpoint = str(request.get('endpoint') or os.environ.get('MUSERELAY_MINIMAX_URL') or DEFAULT_MINIMAX_URL).rstrip('/')
+        endpoint = str(request.get('endpoint') or os.environ.get('MUSERELAY_MINIMAX_URL') or load_user_config().get('minimax_url') or DEFAULT_MINIMAX_URL).rstrip('/')
         body = build_minimax_payload(request)
         fmt = body['format']
         if fmt not in ('wav', 'mp3'):
@@ -947,6 +949,13 @@ def generate(request, out, transport=None):
     if model == 'ace-step-1.5':
         chosen = 'comfyui-http'
         key_source = None
+        auto = request.get('auto_start', True)
+        if type(auto) is not bool:
+            raise ValueError('auto_start 须为布尔值')
+        check = health.ensure_ace(meta['endpoint'], body['prompt'], user_config_dir(),
+                                  health.comfy_install(os.environ, load_user_config()), start=auto)
+        if not check['ready']:
+            raise RuntimeError('ACE-Step 未就绪: ' + str(check))
         parsed = _call_comfyui(meta['endpoint'], body['prompt'], meta['timeout_s'])
     elif model == 'minimax-music3':
         chosen = 'minimax-http'
@@ -1016,6 +1025,8 @@ def generate(request, out, transport=None):
         reference=meta['reference'],
         next_step_hint='可将生成音频用作 backing 伴奏，或经 extract 分离/扒谱后再进入谱面精修；由主模型结合实听与 judge/review 完成评审',
     )
+    if model == 'ace-step-1.5':
+        record['service'] = check
     if meta.get('capabilities'):
         record['capabilities'] = meta['capabilities']
     dump(out_dir / 'diffusion.json', record)
@@ -1430,7 +1441,7 @@ def auth(request=None, env=None):
 
     if action == 'set':
         updated = []
-        for field in ('proxy', 'comfyui_url', 'minimax_url', 'web_profile_dir', 'web_downloads_dir', 'gemlatch_bin'):
+        for field in ('proxy', 'comfyui_url', 'minimax_url', 'web_profile_dir', 'web_downloads_dir', 'gemlatch_bin', 'comfyui_dir'):
             if field in req:
                 val = req[field]
                 if val is None or (isinstance(val, str) and not val.strip()):
