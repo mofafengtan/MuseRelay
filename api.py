@@ -22,6 +22,7 @@ COMMANDS={
     'extract': ('音频分离、识别、对齐与扒谱流水线',('request',),('out',),()),
     'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
     'guide': ('查询本地音乐规则',('request',),(),()),
+    'backends': ('检查生成后端、可选启动和核验已有输出',(),(),('request',)),
     'doctor': ('检查音频运行环境',(),(),()),
     'create': ('根据想法、MIDI 或采样生成工程',('idea',),('out',),('midi','sample','backing','words','dry_only')),
     'sing': ('读取歌声请求并渲染',('request',),('out',),('dry_only',)),
@@ -119,6 +120,9 @@ def call(name,arguments):
         return preview_revise(load(Path(a['score'])),read_json(a['patch']),
                               locks=a.get('lock',[]),allow_indices=a.get('allow'),
                               expected_digest=a.get('expected_digest'))
+    if name=='backends':
+        from diffusion import backends
+        return backends(read_json(a['request']) if 'request' in a else {})
     if name=='diffuse':
         from diffusion import generate
         return generate(read_json(a['request']),a['out'])

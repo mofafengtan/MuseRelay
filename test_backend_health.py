@@ -43,3 +43,43 @@ class LocalBackendTests(unittest.TestCase):
                 return_value={'minimax_url': 'http://example.invalid:8002/'}):
             _, meta = diffusion.build_payload({'backend': 'minimax-music3', 'prompt': 'test'})
             self.assertEqual(meta['endpoint'], 'http://example.invalid:8002')
+
+    def test_minimax_online_does_not_imply_ready(self):
+        with patch.object(health, '_get', return_value=dict(ok=True, model_ready=False, loaded=False)):
+            result = health.probe('local')
+            self.assertTrue(result['online'])
+            self.assertFalse(result['ready'])
+
+    def test_offline_report_and_dry_run_are_not_proof(self):
+        with patch.object(health, 'probe', side_effect=AssertionError('unexpected network')):
+            report = diffusion.status()['backends']
+            for row in report.values():
+                self.assertIsNone(row['online'])
+                self.assertIsNone(row['generation_verified'])
+            dry = diffusion.generate(dict(backend='acestep', prompt='probe',dry_run=True),'unused')
+            self.assertIsNone(dry['ready'])
+            self.assertIsNone(dry['generation_verified'])
+
+    def test_evidence_tamper_and_endpoint_mismatch(self):
+        import json
+        import hashlib
+        with tempfile.TemporaryDirectory() as d, patch.object(health, 'valid_audio', return_value=True):
+            root = Path(d)
+            data = b'fixture'
+            record = dict(model='ace-step-1.5', endpoint='local', status='completed', generation_verified=True,
+                          audio_file='generated.wav', sha256=hashlib.sha256(data).hexdigest())
+            (root/'diffusion.json').write_text(json.dumps(record))
+            (root/'generated.wav').write_bytes(data)
+            endpoints = {'ace-step-1.5':'local'}
+            self.assertEqual(health.evidence(d,endpoints)[0],'ace-step-1.5')
+            with self.assertRaises(ValueError):
+                health.evidence(d,{'ace-step-1.5':'different'})
+            (root/'generated.wav').write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                health.evidence(d,endpoints)
+
+    def test_start_requires_boolean(self):
+        with self.assertRaises(ValueError):
+            diffusion.backends(dict(start_ace='yes'))
+        with self.assertRaises(ValueError):
+            diffusion.backends(dict(firefox='edge'))

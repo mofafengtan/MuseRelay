@@ -209,15 +209,6 @@ def _resolve_minimax_cloud_endpoint(request=None, env=None):
     return DEFAULT_MINIMAX_CLOUD_CN
 
 
-def _probe_http(url, timeout=1.0):
-    try:
-        req = urllib.request.Request(url, method='GET')
-        with _direct_opener().open(req, timeout=timeout) as r:
-            return 200 <= r.status < 400
-    except Exception:
-        return False
-
-
 def status(env=None, search_dirs=None, probe_local=False):
     """Report optional diffusion backend readiness without exposing secrets."""
     env = os.environ if env is None else env
@@ -247,10 +238,57 @@ def status(env=None, search_dirs=None, probe_local=False):
         user_config_dir=str(cfg_dir),
         proxy_configured=bool(find_proxy(env)),
     )
+    info['backends'] = _layers(info, probe_local)
     if probe_local:
-        info['comfyui_online'] = _probe_http(f'{comfy_url}/system_stats')
-        info['minimax_online'] = _probe_http(f'{minimax_url}/health')
+        info['comfyui_online'] = info['backends']['ace-step-1.5']['online']
+        info['minimax_online'] = info['backends']['minimax-music3']['online']
     return info
+
+
+def _layers(info, probe_local=False, start=False):
+    flags = {
+        'lyria-4': info['api_key_configured'],
+        'music-3.0': info['minimax_cloud_key_configured'],
+        'ace-step-1.5': bool(info['comfyui_url']),
+        'minimax-music3': bool(info['minimax_url']),
+        'gemini-web-lyria3': info['firefox_configured'],
+    }
+    rows = {name: dict(configured=flag, online=None, ready=None, generation_verified=None,
+                       reason='not_probed' if flag else 'configuration_required')
+            for name, flag in flags.items()}
+    if probe_local:
+        graph = build_ace_workflow({'prompt':'probe'})
+        rows['ace-step-1.5'].update(health.ensure_ace(
+            info['comfyui_url'], graph, user_config_dir(), health.comfy_install(os.environ, load_user_config()), start))
+        rows['minimax-music3'].update(health.probe(info['minimax_url']))
+    return rows
+
+
+def backends(req):
+    if not isinstance(req, dict) or set(req) - {'start_ace','firefox','evidence'}:
+        raise ValueError('backends 仅接受 start_ace、firefox、evidence')
+    mode = req.get('firefox', 'off')
+    start = req.get('start_ace', False)
+    evidence = req.get('evidence', [])
+    if (mode not in ('off','local','live','login') or type(start) is not bool or
+            not isinstance(evidence, list) or not all(isinstance(x,str) for x in evidence)):
+        raise ValueError('检查 firefox 模式、start_ace 布尔值和 evidence 目录数组')
+    info = status()
+    rows = _layers(info, True, start)
+    if mode != 'off':
+        web = rows['gemini-web-lyria3']
+        try:
+            web.update(firefox.check(user_config_dir(), load_user_config(),
+                                     live=mode=='live', login=mode=='login'))
+        except (RuntimeError, OSError) as exc:
+            web.update(ready=False, reason='firefox_check_failed', detail=str(exc)[:180])
+    endpoints = {'ace-step-1.5': info['comfyui_url'], 'minimax-music3': info['minimax_url'],
+                 'gemini-web-lyria3': firefox.HOME, 'lyria-4': REST_ENDPOINT,
+                 'music-3.0': info['minimax_cloud_endpoint']}
+    for path in evidence:
+        model, proof = health.evidence(path, endpoints)
+        rows[model].update(generation_verified=True, evidence=proof)
+    return dict(backends=rows, note='null 表示未核验。证据对应指定历史输出，不代表当前服务在线。')
 
 
 def build_ace_workflow(request):
@@ -818,13 +856,13 @@ def generate(request, out, transport=None):
         )
         res = dict(
             dry_run=True,
-            ready=ready,
+            configured=ready, ready=None, online=None, generation_verified=None,
             backend_status=st,
             endpoint=meta['endpoint'],
             timeout_s=meta['timeout_s'],
             request_preview=redacted,
             reference=meta['reference'],
-            note='dry_run 仅校验请求与环境就绪度，未联网、未写入文件',
+            note='dry_run 仅校验请求与配置，未联网、未写入文件',
         )
         if meta.get('capabilities'):
             res['capabilities'] = meta['capabilities']
@@ -913,6 +951,8 @@ def generate(request, out, transport=None):
         reference=meta['reference'],
         next_step_hint='可将生成音频用作 backing 伴奏，或经 extract 分离/扒谱后再进入谱面精修；由主模型结合实听与 judge/review 完成评审',
     )
+    record['generation_verified'] = (record['status'] == 'completed' and health.valid_audio(parsed['audio_bytes']))
+    record['generated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     if model == 'ace-step-1.5':
         record['service'] = check
     if meta.get('capabilities'):

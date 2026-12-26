@@ -142,9 +142,10 @@ const pick = sel => [...document.querySelectorAll(sel)].find(visible);
 const editor = () => pick('rich-textarea [contenteditable=true], [contenteditable=true][role=textbox],textarea[aria-label]');
 const buttons = () => [...document.querySelectorAll('button,[role=button],a[download],[role=menuitem]')].filter(visible);
 const label = b => (b.getAttribute('aria-label') || b.title || b.innerText || '').trim();
+const account = () => !!pick('a[href*="accounts.google.com/SignOutOptions"],a[aria-label*="Google Account"],button[aria-label*="Google Account"],a[aria-label*="Google 帐号"],a[aria-label*="Google 账号"],a[aria-label*="Google 帳戶"]');
 const download = () => buttons().filter(b=>/^(download( audio| music| mp3| song| track| file)?|下载(音频|音乐|歌曲|文件| MP3)?)$/i.test(label(b)));
 if (pick('iframe[src*="recaptcha"][title*="challenge"],input[type=password],input[type=email],a[href*="accounts.google.com/ServiceLogin"]')
-    || buttons().some(b=>/^(sign in|log in|登录|登入)$/i.test(label(b)))) return 'needs_human';
+    || [...buttons(),...document.querySelectorAll('a[href]')].some(b=>visible(b)&&/^(sign in|log in|登录|登入|登录账号|登入帳戶)$/i.test(label(b)))) return 'needs_human';
 """
 
 
@@ -159,7 +160,7 @@ def wait_for(client, expression, deadline, message):
 
 def open_gemini(client):
     client.navigate(HOME)
-    wait_for(client, 'return !!editor()', time.monotonic()+25,
+    wait_for(client, 'return !!editor() && account()', time.monotonic()+25,
              'Gemini 编辑器不可用，请检查登录、网络或页面布局')
 
 
@@ -175,17 +176,20 @@ def check(root, cfg, live=False, login=False):
             return result
         client.navigate(HOME)
         deadline = time.monotonic() + (240 if login else 20)
+        editor_only = False
         while time.monotonic() < deadline:
             try:
-                if client.page('return !!editor()'):
-                    return dict(result, online=True, ready=True, reason='editor_only')
+                if client.page('return !!editor() && account()'):
+                    return dict(result, online=True, ready=None, reason='signed_in_editor')
+                editor_only = editor_only or client.page('return !!editor()')
             except RuntimeError as exc:
                 if 'needs_human' not in str(exc):
                     raise
                 if not login:
                     return dict(result, online=None, ready=False, reason='needs_human')
             time.sleep(0.8)
-        return dict(result, ready=False, reason='editor_unavailable')
+        return dict(result, online=True if editor_only else None, ready=False,
+                    reason='login_unconfirmed' if editor_only else 'editor_unavailable')
 
 
 def collect(client, body, reference, folder, timeout):

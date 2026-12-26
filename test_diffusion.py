@@ -152,7 +152,9 @@ class DiffusionLyria4Tests(unittest.TestCase):
                 out_ace,
             )
             self.assertTrue(dry['dry_run'])
-            self.assertTrue(dry['ready'])
+            self.assertTrue(dry['configured'])
+            self.assertIsNone(dry['ready'])
+            self.assertIsNone(dry['generation_verified'])
             self.assertEqual(dry['request_preview']['prompt']['3']['class_type'], 'TextEncodeAceStepAudio1.5')
             self.assertFalse(out_ace.exists())
 

@@ -118,3 +118,42 @@ def ensure_ace(url, graph, config_dir, install, start=True, timeout=120):
                 return dict(state, started=True, pid=proc.pid)
             time.sleep(0.6)
         return dict(state, reason='startup_timeout', pid=proc.pid, log=str(log))
+
+
+def valid_audio(data):
+    """Decode bounded local bytes only. Reject empty, silent or malformed model output."""
+    import imageio_ffmpeg
+    try:
+        result = subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), '-v','error','-xerror','-protocol_whitelist','pipe',
+             '-i','pipe:0','-vn','-t','600','-ac','1','-ar','8000','-f','s16le','pipe:1'],
+            input=data, capture_output=True, timeout=40, check=True)
+        samples = memoryview(result.stdout).cast('h')
+        return len(samples) >= 800 and any(abs(x) > 8 for x in samples)
+    except (ValueError, OSError, subprocess.SubprocessError, RuntimeError):
+        return False
+
+
+def evidence(folder, endpoints):
+    """Recheck the bytes against this installation's current backend. No automatic history scan."""
+    import hashlib
+    root = Path(folder).resolve(strict=True)
+    info = root / 'diffusion.json'
+    if info.is_symlink() or info.stat().st_size > (4 << 20):
+        raise ValueError('无效生成记录')
+    item = json.loads(info.read_text(encoding='utf-8'))
+    model = item.get('model')
+    if model not in endpoints or item.get('endpoint') != endpoints[model]:
+        raise ValueError('生成模型或端点与当前配置不一致')
+    if item.get('generation_verified') is not True or item.get('status') != 'completed':
+        raise ValueError('仅接受本版本已验证的完整生成记录，不接受导入或预检')
+    name = item.get('audio_file')
+    if name not in ('generated.flac','generated.mp3','generated.wav','generated.ogg'):
+        raise ValueError('生成文件名不匹配')
+    audio = root / name
+    if audio.is_symlink() or not audio.is_file() or audio.stat().st_size > (256 << 20):
+        raise ValueError('无效音频')
+    data = audio.read_bytes()
+    if hashlib.sha256(data).hexdigest() != item.get('sha256') or not valid_audio(data):
+        raise ValueError('生成音频校验失败')
+    return model, dict(sha256=item['sha256'], bytes=len(data), generated_at=item.get('generated_at'))
