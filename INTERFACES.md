@@ -72,3 +72,5 @@ change.json 可以是 {"backing_db":-3}。原有 sing、analyze、transcribe、b
 - evidence 接受此版本五个主后端以当前端点生成的目录。校验 diffusion.json、模型与端点、输出文件名、SHA-256 和音频。未经验证的导入、旧记录、不同端点或被改动的文件会被拒绝。它是本地一致性检查，不提供第三方签名认证。
 - 实际 ACE-Step 请求默认 auto_start 为 true。使用 studio.py auth --request 设置 {"action":"set","comfyui_dir":"D:/ComfyUI"} 或环境变量 MUSERELAY_COMFYUI_DIR，目录须包含 main.py 和 venv 解释器。仅在本机回环 HTTP 高端口明确拒绝连接时启动，禁用自定义节点和自动开网页，最多等待约 120 秒。日志在用户配置目录的 comfyui-start.log。启动失败检查 reason。已有服务不会被重启，局域网服务不会被远程启动。
 - 运行时端点依次使用请求、环境变量、共享配置和默认值。请求不可指定可执行文件。验证 Firefox 本地下载模拟时设置 MUSERELAY_TEST_FIREFOX=1，运行 python -m unittest discover -v。
+
+- probe_cloud 默认为 false。显式设为 true 时向两个云端 HTTPS 入口发送无 API 密钥、无正文的 HEAD 请求。HTTP 401、403、405、429 只能证明端点返回了响应，不能证明鉴权、额度或模型可用。重定向、404 或网关错误标为未确认。

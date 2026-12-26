@@ -83,3 +83,17 @@ class LocalBackendTests(unittest.TestCase):
             diffusion.backends(dict(start_ace='yes'))
         with self.assertRaises(ValueError):
             diffusion.backends(dict(firefox='edge'))
+
+    def test_cloud_probe_never_posts_or_forwards_api_credentials(self):
+        from urllib.error import HTTPError
+        url = 'https://example.invalid/v1/generate'
+        with patch('urllib.request.build_opener') as factory:
+            send = factory.return_value.open
+            send.side_effect = HTTPError(url, 405, 'method', {}, None)
+            self.assertTrue(health.cloud_probe(url)['online'])
+            request = send.call_args.args[0]
+            self.assertEqual(request.get_method(), 'HEAD')
+            self.assertFalse(request.headers)
+            self.assertIsNone(request.data)
+            self.assertIsNone(health.cloud_probe(url + '?private=1')['online'])
+            send.assert_called_once()

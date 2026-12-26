@@ -265,12 +265,13 @@ def _layers(info, probe_local=False, start=False):
 
 
 def backends(req):
-    if not isinstance(req, dict) or set(req) - {'start_ace','firefox','evidence'}:
-        raise ValueError('backends 仅接受 start_ace、firefox、evidence')
+    if not isinstance(req, dict) or set(req) - {'start_ace','firefox','evidence','probe_cloud'}:
+        raise ValueError('backends 仅接受 start_ace、firefox、evidence、probe_cloud')
+    cloud = req.get('probe_cloud', False)
     mode = req.get('firefox', 'off')
     start = req.get('start_ace', False)
     evidence = req.get('evidence', [])
-    if (mode not in ('off','local','live','login') or type(start) is not bool or
+    if (mode not in ('off','local','live','login') or type(start) is not bool or type(cloud) is not bool or
             not isinstance(evidence, list) or not all(isinstance(x,str) for x in evidence)):
         raise ValueError('检查 firefox 模式、start_ace 布尔值和 evidence 目录数组')
     info = status()
@@ -285,6 +286,9 @@ def backends(req):
     endpoints = {'ace-step-1.5': info['comfyui_url'], 'minimax-music3': info['minimax_url'],
                  'gemini-web-lyria3': firefox.HOME, 'lyria-4': REST_ENDPOINT,
                  'music-3.0': info['minimax_cloud_endpoint']}
+    if cloud:
+        for model in ('lyria-4', 'music-3.0'):
+            rows[model].update(health.cloud_probe(endpoints[model], find_proxy()))
     for path in evidence:
         model, proof = health.evidence(path, endpoints)
         rows[model].update(generation_verified=True, evidence=proof)

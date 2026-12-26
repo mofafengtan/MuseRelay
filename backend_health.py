@@ -36,6 +36,25 @@ def _get(url, timeout):
         return data
 
 
+def cloud_probe(url, proxy=None):
+    """An unauthenticated HEAD request never tests entitlement or generation."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != 'https' or parsed.username is not None or parsed.query or parsed.fragment:
+        return dict(online=None, reason='unsupported_probe_endpoint')
+    handler = urllib.request.ProxyHandler({'https': proxy} if proxy else {})
+    opener = urllib.request.build_opener(handler, NoRedirect())
+    try:
+        with opener.open(urllib.request.Request(url, method='HEAD'), timeout=5) as response:
+            code = response.status
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+    except (OSError, ValueError):
+        return dict(online=False, reason='unreachable')
+    # A redirect, reverse proxy error or absent route cannot confirm service health.
+    online = True if 200 <= code < 300 or code in (400, 401, 403, 405, 429) else None
+    return dict(online=online, reason='http_' + str(code))
+
+
 def probe(endpoint, graph=None, timeout=4):
     """Distinguish a listening port, the right API and the requested model."""
     result = dict(online=False, ready=False)
