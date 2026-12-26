@@ -22,6 +22,7 @@ MINIMAX_CLOUD_MODELS = ('music-3.0', 'music-2.6', 'music-2.5', 'music-cover')
 LOCAL_BACKENDS = ('ace-step-1.5', 'minimax-music3')
 WEB_BACKENDS = ('gemini-web-lyria3',)
 BACKEND_ALIASES = {
+    'sound': 'codex-sound',
     'acestep': 'ace-step-1.5',
     'ace-step': 'ace-step-1.5',
     'comfyui-ace-step-1.5': 'ace-step-1.5',
@@ -35,7 +36,7 @@ BACKEND_ALIASES = {
     'lyria-3-web': 'gemini-web-lyria3',
     'gemlatch-lyria3': 'gemini-web-lyria3',
 }
-SUPPORTED_MODELS = LYRIA_MODELS + MINIMAX_CLOUD_MODELS + LOCAL_BACKENDS + WEB_BACKENDS
+SUPPORTED_MODELS = LYRIA_MODELS + MINIMAX_CLOUD_MODELS + LOCAL_BACKENDS + WEB_BACKENDS + ('codex-sound',)
 API_VERSION = 'v1beta'
 REST_ENDPOINT = f'https://generativelanguage.googleapis.com/{API_VERSION}/interactions'
 DEFAULT_MINIMAX_CLOUD_CN = 'https://api.minimaxi.com/v1/music_generation'
@@ -256,6 +257,8 @@ def _layers(info, probe_local=False, start=False):
     rows = {name: dict(configured=flag, online=None, ready=None, generation_verified=None,
                        reason='not_probed' if flag else 'configuration_required')
             for name, flag in flags.items()}
+    rows['codex-sound'] = dict(configured=None, online=None, ready=None, generation_verified=None,
+                               reason='host_tool_required', transport='codex-sound')
     if probe_local:
         graph = build_ace_workflow({'prompt':'probe'})
         rows['ace-step-1.5'].update(health.ensure_ace(
@@ -841,9 +844,38 @@ def _call_minimax_cloud(api_key, endpoint, body, timeout_s):
     )
 
 
+def codex_sound(request, out):
+    """Host generates once. The CLI never guesses a network endpoint or starts another backend."""
+    description = str(request.get('prompt') or '').strip()
+    seconds = float(request.get('seconds', request.get('duration', 30)))
+    if not description or not (0.1 <= seconds <= 180) or round(seconds, 1) != seconds:
+        raise ValueError('Sound 需 prompt，时长 0.1–180 秒，精度 0.1 秒')
+    if request.get('lyrics') or request.get('reference_audio') or request.get('voice_id'):
+        raise ValueError('该入口仅支持原创器乐、环境声和音效')
+    payload = dict(caption=dict(description=description), seconds=seconds)
+    if request.get('dry_run') or not request.get('audio'):
+        if not request.get('dry_run') and Path(out).exists():
+            raise FileExistsError(out)
+        return dict(model='codex-sound', status='requires_host', tool='sound_generate_audio',
+                    dry_run=bool(request.get('dry_run')), request_preview=payload,
+                    ready=None, online=None, generation_verified=None)
+    audio = Path(request['audio']).resolve(strict=True)
+    if audio.suffix.lower() != '.wav' or not audio.is_file():
+        raise ValueError('Sound 需要原始 WAV')
+    data = audio.read_bytes()
+    if data[:4] != b'RIFF' or data[8:12] != b'WAVE' or not health.valid_audio(data):
+        raise ValueError('无效或静音 Sound WAV')
+    # Never copy the private continuation, task ID or URL into a portable project.
+    args = {k: request[k] for k in ('title','bpm','to_score') if k in request}
+    args.update(audio=str(audio), prompt=description, platform='codex-sound', model='codex-sound')
+    return ingest_web(args, out, sound=True)
+
+
 def generate(request, out, transport=None):
     """Generate or multi-turn edit an audio asset via Lyria 4, MiniMax Cloud, local ComfyUI ACE-Step 1.5, LAN MiniMax, or Gemini Web Lyria 3."""
     model = _normalize_backend(request)
+    if model == 'codex-sound':
+        return codex_sound(request, out)
     body, meta = build_payload(request)
     st = status()
     if request.get('dry_run', False):
@@ -1227,7 +1259,7 @@ def _find_latest_web_audio(watch_dir, since_epoch=None, filename_contains=None):
     return candidates[0][1]
 
 
-def ingest_web(request, out):
+def ingest_web(request, out, *, sound=False):
     """Ingest a web-generated music download (e.g. Gemini/AI Studio Lyria) into MuseRelay diffusion.json and optional score."""
     if not isinstance(request, dict):
         raise ValueError('web-ingest 请求须为 JSON 对象')
@@ -1314,13 +1346,13 @@ def ingest_web(request, out):
     raw_bytes = dst_audio.read_bytes()
     sha = hashlib.sha256(raw_bytes).hexdigest()
     record = dict(
-        provenance='web_diffusion_asset',
+        provenance='host_audio_asset' if sound else 'web_diffusion_asset',
         editable_score=False,
         platform=platform,
         model=model,
-        api_version='web-browser',
+        api_version='sound' if sound else 'web-browser',
         endpoint=source_url,
-        transport='browser-download',
+        transport='codex-sound' if sound else 'browser-download',
         key_source=None,
         interaction_id=request.get('interaction_id'),
         previous_interaction_id=None,
@@ -1338,6 +1370,8 @@ def ingest_web(request, out):
         capabilities=dict(LYRIA3_WEB_CAPABILITIES) if is_lyria3_web else None,
         next_step_hint='可用 read_file 实听并结合 studio.py analyze 评审，或通过 diffuse-to-score 转入可编辑 format 1 谱面精修',
     )
+    if sound:
+        record.update(audio_verified=True, generation_verified=None, original_file=None)
     dump(out_dir / 'diffusion.json', record)
 
     score_result = None

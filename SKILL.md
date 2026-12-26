@@ -22,6 +22,12 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 - **技能安装与同步**：Antigravity 默认自动发现 `~/.agents/skills/muserelay`（Codex 使用 `~/.codex/skills/muserelay`）；开发仓用 `python release.py sync-install --host all`（或 `--host antigravity`）保持双宿主运行副本一致，各自保留本机 `local-*.txt`。
 - **原生实听与交付**：在 Antigravity 等支持直接读取音频文件的宿主中，主模型可直接用 `read_file` 实听 `.wav` / `.mp3` / `.flac`（长曲用 `StartTime` / `EndTime` 聚焦 10–20 秒关键段落），结合 `studio.py review` / `judge` / `analyze` 给出评审，并直接返回可点击的 `file:///` 音频与工程链接，不依赖浏览器试听页或外置盲听工具。
 
+## Codex Sound 音频生成
+
+在 Codex 制作原创器乐、配乐、环境声或音效时优先使用宿主 Sound，用户点名其他模型时遵循指定。先加载 audiogen:generate-audio。用 studio.py diffuse 请求.json --out 新目录，传 {"backend":"codex-sound","prompt":"描述音色、速度与段落","seconds":20}。返回 requires_host 后检查实际工具列表，把 request_preview 交给 Sound 的 generate_audio 一次。缺少工具或生成中断时如实报告，遵循 Sound 的恢复规则，不自动换模型。
+
+按照 Sound 技能将 WAV 和配对续作文件保存在工作区私有目录，不公开任务标识或续作文件。把同一请求补上 audio 为 WAV 绝对路径，再次调用 diffuse 完成入库。可加 title、bpm 和 to_score（mode 为 backing 或 extract）。用 analyze 和实听复核。CLI 只能预备请求和校验音频，不能独自调用宿主。audio_verified 只证明本地音频有效。语音和续作按 Sound 专项流程操作。
+
 ## 可选扩散生成（Lyria 4 / MiniMax 云端 / ACE-Step 1.5 / 局域网 MiniMax）
 
 需要扩散模型快速生成伴奏小样、灵感原型或进行多轮编曲改稿时，可用 `python studio.py diffuse 请求.json --out 新目录`：

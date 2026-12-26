@@ -437,6 +437,22 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertFalse(rst['minimax_api_key']['configured'])
             self.assertTrue(rst['gemini_api_key']['configured'])
 
+    def test_sound_host_boundary(self):
+        req = dict(backend='sound', prompt='soft piano', seconds=19.2)
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td)/'take'
+            result = diffusion.generate(req, dest)
+            self.assertEqual(result['status'], 'requires_host')
+            self.assertEqual(result['request_preview']['caption']['description'], req['prompt'])
+            for bad in [dict(seconds=181),dict(seconds=0.11),dict(lyrics='text')]:
+                with self.assertRaises(ValueError):
+                    diffusion.generate(dict(req, **bad), dest)
+            badfile = Path(td)/'invalid.wav'
+            badfile.write_bytes(b'wrong')
+            with self.assertRaises(ValueError):
+                diffusion.generate(dict(req,audio=str(badfile)),dest)
+            self.assertFalse(dest.exists())
+
     def test_gemini_web_lyria3_constraints_dry_run_and_mocked_firefox(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
