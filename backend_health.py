@@ -36,7 +36,7 @@ def _get(url, timeout):
         return data
 
 
-def probe(endpoint, graph=None, timeout=2):
+def probe(endpoint, graph=None, timeout=4):
     """Distinguish a listening port, the right API and the requested model."""
     result = dict(online=False, ready=False)
     try:
@@ -87,6 +87,8 @@ def exclusive(path):
 
 
 def ensure_ace(url, graph, config_dir, install, start=True, timeout=120):
+    # Windows loopback TCP refusal can arrive just after two seconds.
+    # A shorter socket timeout would turn a stopped server into an ambiguous timeout.
     state = probe(url, graph)
     if not start or state['reason'] != 'refused' or state['online']:
         return state

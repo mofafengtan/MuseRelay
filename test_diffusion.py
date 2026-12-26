@@ -430,7 +430,9 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertEqual(diffusion.find_proxy(env=env), 'http://127.0.0.1:7890')
 
             # Reset clears selected fields cleanly
-            rst = diffusion.auth(dict(action='reset', keys=['proxy', 'minimax_api_key']), env=env)
+            # Isolate the legacy fallback from real local settings in installed copies.
+            with patch.object(diffusion, '__file__', str(root / 'empty_skill' / 'diffusion.py')):
+                rst = diffusion.auth(dict(action='reset', keys=['proxy', 'minimax_api_key']), env=env)
             self.assertIsNone(rst['proxy'])
             self.assertFalse(rst['minimax_api_key']['configured'])
             self.assertTrue(rst['gemini_api_key']['configured'])
