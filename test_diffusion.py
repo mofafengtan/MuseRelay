@@ -433,7 +433,7 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertFalse(rst['minimax_api_key']['configured'])
             self.assertTrue(rst['gemini_api_key']['configured'])
 
-    def test_gemini_web_lyria3_constraints_dry_run_and_mocked_gemlatch(self):
+    def test_gemini_web_lyria3_constraints_dry_run_and_mocked_firefox(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dl_dir = root / 'downloads'
@@ -473,38 +473,28 @@ class DiffusionLyria4Tests(unittest.TestCase):
             self.assertFalse(dry['capabilities']['supports_multiturn_edit'])
             self.assertFalse(dry['capabilities']['supports_seed'])
             self.assertFalse(dry['capabilities']['supports_reference_audio'])
-            self.assertIn('--attach', dry['request_preview']['delegate_args'])
+            self.assertEqual(dry['request_preview']['browser'], 'firefox')
+            self.assertNotIn('delegate_args', dry['request_preview'])
             self.assertFalse(out_never.exists())
             code = f"import api,sys;r=api.call('diffuse',{{'request':{str(req_dry)!r},'out':{str(out_never)!r}}});assert r['dry_run'];assert r['capabilities']['underlying_model']=='lyria-3';assert not {{'numpy','scipy','onnxruntime'}} & set(sys.modules)"
             subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent, check=True)
 
-            # Exit code 10 (gateway_unreachable) and 4 (needs_human) fail closed cleanly
-            out_fail = root / 'fail_out'
-            with patch.object(diffusion, 'find_gemlatch_bin', return_value=('C:/fake/gemlatch.exe', 'env:GEMLATCH_BIN')), \
-                 patch('subprocess.run', return_value=subprocess.CompletedProcess(['gemlatch'], 10, stdout='{"status":"gateway_unreachable"}', stderr='')):
-                with self.assertRaisesRegex(RuntimeError, '退出码 10'):
-                    diffusion.generate(dict(backend='gemini-web-lyria3', prompt='city pop', watch_dir=str(dl_dir)), out_fail)
-            with patch.object(diffusion, 'find_gemlatch_bin', return_value=('C:/fake/gemlatch.exe', 'env:GEMLATCH_BIN')), \
-                 patch('subprocess.run', return_value=subprocess.CompletedProcess(['gemlatch'], 4, stdout='{"status":"needs_human"}', stderr='')):
-                with self.assertRaisesRegex(RuntimeError, '退出码 4'):
-                    diffusion.generate(dict(backend='gemini-web-lyria3', prompt='city pop', watch_dir=str(dl_dir)), out_fail)
-
-            # Mocked successful GemLatch run that downloads an mp3 clip into watch_dir
-            fake_mp3 = b'ID3\x04\x00lyria3webclip'
-            def _fake_gemlatch_run(cmd, **kwargs):
-                (dl_dir / 'lyria3_clip.mp3').write_bytes(fake_mp3)
-                return subprocess.CompletedProcess(
-                    cmd, 0,
-                    stdout='{"task_id":"gl_task_01","status":"completed","web_reply_excerpt":"# Neon Breeze\\n> bpm: 116\\n晚风吹过霓虹的街角"}',
-                    stderr='',
-                )
-
-            out_ok = root / 'gl_ok'
-            with patch.object(diffusion, 'find_gemlatch_bin', return_value=('C:/fake/gemlatch.exe', 'env:GEMLATCH_BIN')), \
-                 patch('subprocess.run', side_effect=_fake_gemlatch_run):
-                res = diffusion.generate(dict(backend='gemini-web', prompt='indie pop', watch_dir=str(dl_dir)), out_ok)
+            for invalid in ({'browser':'edge'}, {'cdp_port':9222}, {'tab_url':'https://example.com'},
+                            {'reference_image':str(img),'confirm_upload':'false'}):
+                with self.assertRaises(ValueError):
+                    diffusion.build_payload(dict(backend='gemini-web', prompt='test', **invalid))
+            with patch.object(diffusion.firefox, 'generate', side_effect=RuntimeError('needs_human')):
+                with self.assertRaisesRegex(RuntimeError, 'needs_human'):
+                    diffusion.generate(dict(backend='gemini-web', prompt='test'), root/'fail')
+            self.assertFalse((root/'fail').exists())
+            fake_mp3 = b'ID3mocked'
+            out_ok = root / 'firefox_ok'
+            with patch.object(diffusion.firefox, 'generate', return_value=dict(
+                    audio_bytes=fake_mp3, mime_type='audio/mpeg', status='completed',
+                    interaction_id=None, output_text='# Neon Breeze\n> bpm: 116', sample_rate=None, channels=None)):
+                res = diffusion.generate(dict(backend='gemini-web', prompt='indie pop'), out_ok)
             self.assertEqual(res['model'], 'gemini-web-lyria3')
-            self.assertEqual(res['transport'], 'gemlatch-cdp')
+            self.assertEqual(res['transport'], 'firefox-bidi')
             self.assertEqual(res['provenance'], 'web_diffusion_asset')
             self.assertEqual(res['capabilities']['underlying_model'], 'lyria-3')
             self.assertEqual((out_ok / 'generated.mp3').read_bytes(), fake_mp3)
