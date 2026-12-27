@@ -6,6 +6,7 @@ from project import load,read_json,dump,revise,preview_revise,digest
 # positional arguments, required options, optional options
 COMMANDS={
     'theory': ('编谱计划、谱面评估或限域修订',('request',),(),('out',)),
+    'voice-clone': ('用本地 Seed-VC 零样本复刻参考人声音色',('request',),(),('out',)),
     'parts-prepare': ('从混音分轨并生成各轨 MIDI 草稿',('request',),('out',),()),
     'parts-render': ('按声部谱与原声切片渲染并审阅',('request',),('out',),()),
     'refine': ('保护句外干声并优化音符电平',('request',),('out',),()),
@@ -74,6 +75,9 @@ def call(name,arguments):
     a=arguments
     if name=='theory':
         from theory import execute
+        return execute(read_json(a['request']),a.get('out'))
+    if name=='voice-clone':
+        from vocal_clone import execute
         return execute(read_json(a['request']),a.get('out'))
     if name in ('refine','music-lab'):
         r=read_json(a['request'])

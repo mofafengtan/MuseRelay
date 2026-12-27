@@ -17,7 +17,7 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 
 ## 原始歌曲入口
 
-从混音续写时先读 [多轨前置与编谱](ENSEMBLE.md)，执行 parts-prepare。核对各轨分离、鼓点、复调和唱词，查询知识与同角色风格，再独立写多声部谱、歌词和编配。用 parts-render 渲染，查 review.json 并分轨和整曲实听。保留机器草稿、校订谱、各轨音频和 MIDI。已有可信原始分轨时优先直接使用。
+从混音续写时先读 [多轨前置与编谱](ENSEMBLE.md)，执行 parts-prepare。核对各轨分离、鼓点、复调和唱词，查询知识与同角色风格，再独立写多声部谱、歌词和编配。需用新词或导唱干声复刻原唱音色时，可调用可选的本机 voice-clone（Seed-VC 子进程，默认离线）输出 cloned.wav，再通过 phrases 的 clip 字段接入 parts-render。用 parts-render 渲染，查 review.json 并分轨和整曲实听。保留机器草稿、校订谱、各轨音频和 MIDI。已有可信原始分轨时优先直接使用。
 
 ## 先检索，再制作
 

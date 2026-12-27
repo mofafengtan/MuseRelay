@@ -208,7 +208,7 @@ def audit(score, reference):
     if 'drums' in tracks:
         checks['space'] = tracks['drums'][0][0]-score['start'] >= 240/score['bpm']
     checks['words'] = all(c.get('text') for c in score.get('phrases',[]))
-    checks['vocal'] = all(abs(c['shift'])<=4 for c in score.get('phrases',[]))
+    checks['vocal'] = all(abs(c.get('shift',0))<=4 for c in score.get('phrases',[]))
     chords = score.get('chords',[])
     misses = []
     for role in ('bass','lead','piano'):
@@ -282,11 +282,19 @@ def perform(req,out):
     if score.get('phrases'):
         vocal = decode(folder/'vocals.wav',2)
         for c in score['phrases']:
-            a,b = c['source']
-            if not 0<=a<b<=len(vocal)/SR or c['time']+b-a>score['end']:
-                raise ValueError('invalid voice slice')
-            y = sing_clip(vocal[round(a*SR):round(b*SR)],c['shift'])
-            put(buses['vocals'],c['time'],y,b-a,c['gain'],.047,.013)
+            if 'clip' in c:
+                clip = decode(c['clip'],2)
+                dur = c.get('duration',len(clip)/SR)
+                if dur<=0 or c['time']+dur>score['end']:
+                    raise ValueError('invalid voice clip')
+                y = sing_clip(clip,c.get('shift',0))
+                put(buses['vocals'],c['time'],y,dur,c['gain'],.047,.013)
+            else:
+                a,b = c['source']
+                if not 0<=a<b<=len(vocal)/SR or c['time']+b-a>score['end']:
+                    raise ValueError('invalid voice slice')
+                y = sing_clip(vocal[round(a*SR):round(b*SR)],c['shift'])
+                put(buses['vocals'],c['time'],y,b-a,c['gain'],.047,.013)
     tail = buses['release'] = np.zeros_like(result)
     size = min(first-1,n-first,round(SR*.18))
     tail[first:first+size] = x[-2:-2-size:-1]*np.exp(-np.arange(size)[:,None]/(SR*.032))
