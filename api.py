@@ -5,6 +5,8 @@ from project import load,read_json,dump,revise,preview_revise,digest
 
 # positional arguments, required options, optional options
 COMMANDS={
+    'parts-prepare': ('从混音分轨并生成各轨 MIDI 草稿',('request',),('out',),()),
+    'parts-render': ('按声部谱与原声切片渲染并审阅',('request',),('out',),()),
     'refine': ('保护句外干声并优化音符电平',('request',),('out',),()),
     'music-lab': ('分析律动、风格聚类或选择评测区间',('request',),(),()),
     'learn': ('将有证据的反馈和版本差异存入本机库',('request',),(),()),
@@ -95,6 +97,9 @@ def call(name,arguments):
     if name=='compile-native':
         from compile_song import compile_song
         return compile_song(a['score'],a['out'])
+    if name in ('parts-prepare','parts-render'):
+        from ensemble import prepare,perform
+        return (prepare if name=='parts-prepare' else perform)(read_json(a['request']),a['out'])
     if name=='extract':
         from extraction import extract
         return extract(read_json(a['request']),Path(a['out']))

@@ -1,0 +1,8 @@
+# 从原始混音制作多轨工程
+
+1. 在有 numpy、scipy、mido、praat-parselmouth、imageio-ffmpeg 和 onnxruntime 的主解释器运行 python setup_ensemble.py，下载并校验 13 个 FluidR3_GM 单音、HDemucs 和 Basic Pitch。默认本地应用数据 MuseRelay/models/ensemble，可设 MUSERELAY_ENSEMBLE。分轨使用独立的含 torch 和 torchaudio 的 Python，设置 MUSERELAY_TORCH_PYTHON 或缓存目录下 python.txt。本机验证 torch 与 torchaudio 2.14 系列。禁止上传录音。
+2. python studio.py parts-prepare prep.json --out prep 。请求如 {"audio":"raw.mp3","bpm":145,"intent":"主题回归 唱法 留白"}。输入 1 至 180 秒。BPM 是显示网格，未填时 120，保持秒时间。输出四轨、机器 MIDI 草稿、音域和音长概况、求和误差与通用知识提示。先查分离残留、报幕、多人和错八度；other 是混合伴奏；鼓三频带可能重复触发。歌词有现成文本则随请求 lyrics 原样保存，无原词应核听并标注不确定处。
+3. 主模型先 recall，分别为每轨写谱。score.json 包含 start 原件时长、end 总时长、bpm、intent、可选 artist 和 project、tracks、gain、kit、phrases、chords。tracks 可用 lead、piano、strings、bass、drums、vocals，事件为 [绝对秒,MIDI音高,持续秒,力度1至127]。gain 按乐器指定浮点幅度；kit 把各鼓键的字符串映射到原鼓轨切片 [起秒,止秒]。chords 每项为 [起秒,音级数组]，0 表示 C。phrases 每项含 source 原唱起止秒数组、time 目标秒、shift 半音数、gain、text。人声渲染以短语为准，vocals 谱用于标注和 MIDI，不驱动逐音演唱。想让新字发声时另用 voice-build 和 sing，缺失发音须标明。禁止把切片称为训练出的新声库。
+4. python studio.py parts-render render.json --out take 。请求如 {"audio":"raw.mp3","prepared":"prep","score":"score.json"}。输出 44.1 kHz 立体声浮点 WAV、按原时间线对齐的增量音轨、MIDI 和 review.json。原始区逐样本比对。叠加增量时只保留一份原片。多声部重叠仅在风格对比副本中压成单旋律。没有对照留空，经验 ID 只作回查，不能用差异或相似度代替审美。导出前实听过渡、人声和结尾。始终另存，保持原件与分析文件私有。
+
+方法参考 [Kumi](https://github.com/user1303836/kumi)、[Resonant](https://github.com/calesthio/Resonant)、[MusicMCP](https://github.com/gmoddev/MusicMCP)。未复制其代码。外部组件与资产按各自条款使用，参阅 [PyTorch Audio](https://github.com/pytorch/audio)、[Spotify Basic Pitch](https://github.com/spotify/basic-pitch)、[FluidR3_GM](https://github.com/gleitz/midi-js-soundfonts)。未打包模型、采样库、私人音源或知识库。
