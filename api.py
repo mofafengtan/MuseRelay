@@ -5,6 +5,7 @@ from project import load,read_json,dump,revise,preview_revise,digest
 
 # positional arguments, required options, optional options
 COMMANDS={
+    'theory': ('编谱计划、谱面评估或限域修订',('request',),(),('out',)),
     'parts-prepare': ('从混音分轨并生成各轨 MIDI 草稿',('request',),('out',),()),
     'parts-render': ('按声部谱与原声切片渲染并审阅',('request',),('out',),()),
     'refine': ('保护句外干声并优化音符电平',('request',),('out',),()),
@@ -71,6 +72,9 @@ def call(name,arguments):
     """Dispatch JSON-compatible arguments without shell execution."""
     validate(name,arguments)
     a=arguments
+    if name=='theory':
+        from theory import execute
+        return execute(read_json(a['request']),a.get('out'))
     if name in ('refine','music-lab'):
         r=read_json(a['request'])
         if name=='music-lab' and r.get('op')=='form':
@@ -152,6 +156,8 @@ def call(name,arguments):
         cfg=build(read_json(a['request']))
     elif name=='create':
         from craft import fit_words
+        from theory import plan
+        preflight=plan(a['idea'])
         cfg=engine.plan(a['idea'],Path(a['midi']) if 'midi' in a else None,a.get('sample',()),a.get('backing'))
         if 'words' in a:fit_words(cfg,read_json(a['words']))
     else:
@@ -170,7 +176,12 @@ def call(name,arguments):
                     cfg=load(base/'score.json')
             cfg=revise(cfg,read_json(a['patch']),a['feedback'],a.get('lock',[]),score.resolve().parent.name,
                        allow_indices=a.get('allow'))
+    from theory import evaluate
+    audit,_=evaluate(cfg)
+    if name=='create':
+        audit['preflight']=preflight
     report=engine.run(cfg,out,dry=dry)
+    dump(out/'theory-review.json',audit)
     if name=='sing':
         return dict(folder=str(out),notes=report['notes'],flags=report['review'],engine=cfg['engine'],reading_changes=cfg.get('reading_changes',[]),
                     preview=cfg.get('preview',False),source_issues=len(cfg.get('source_issues',[])))

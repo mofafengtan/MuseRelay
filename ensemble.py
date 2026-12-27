@@ -149,6 +149,8 @@ def analyze(p,out,req,ort):
     report = dict(device=(p/'device.txt').read_text(),seconds=len(x)/SR,sum_error=error,
                   pcm_sha256=hashlib.sha256(x.tobytes()).hexdigest(),profile=profile(tracks))
     save(out/'draft.json',dict(bpm=bpm,tracks=tracks,lyrics=req.get('lyrics',[]),status='transcription_draft'))
+    from theory import plan
+    save(out/'theory-plan.json',plan(req.get('intent',''),req.get('theory')))
     report['guide'] = recall(req.get('intent','音色 主题回归 层次 歌词 唱法 衔接 留白'),req.get('project'))['general']
     save(out/'analysis.json',report)
     return report
@@ -215,7 +217,7 @@ def audit(score, reference):
                 if abs(time-t)<.035 and k%12 not in pcs:
                     misses.append([role,t,k])
     matches = {scope:[v['id'] for v in items] for scope,items in rules.items()
-               if scope not in ('general','pending')}
+               if scope not in ('general','pending','theory')}
     return dict(rules=used,experience_ids=matches,checks=checks,review_accents=misses,
                 source_profile=reference,score_profile=profile(tracks),status='needs_listening')
 
@@ -238,7 +240,9 @@ def perform(req,out):
     x = decode(req['audio'],2)
     if hashlib.sha256(x.tobytes()).hexdigest()!=meta['pcm_sha256']:
         raise ValueError('different source')
+    from theory import evaluate
     report = audit(score,meta['profile'])
+    report['theory'],_ = evaluate(score)
     first = len(x)
     if round(SR*score['start'])!=first or score['end']<=score['start']:
         raise ValueError('source duration mismatch')

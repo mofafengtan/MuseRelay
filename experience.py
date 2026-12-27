@@ -106,6 +106,8 @@ def learn(r):
 
 def recall(query,project=None,private=True):
     result=dict(general=lookup(query),personal=[],technical=[],project=[],pending=[])
+    from theory import search
+    result['theory']=search(query)
     keys=terms(query)[:80]
     if not private or not keys or not location().exists():return result
     with connect() as db:
