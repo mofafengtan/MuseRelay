@@ -41,6 +41,9 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 
 ## 歌声入口
 
+有新歌词和谱面时先读 [本机导唱](GUIDE_VOCAL.md)，用 guide-vocal 做单声部干声，必要时另加 target 做本机换声。先听清字、音准与转换伪影，再导入混音。按声库要求标注来源。
+
+
 遇到整篇歌词、导入音源、OpenUtau、音素分配、采样建库或独唱扒谱，先读 [歌声工具](SINGING.md)，由 Agent 直接使用 sing、bank-info、transcribe。用户只需给素材、想法或听感。禁止要求用户手填读音和音高。
 
 ## 性能与交付
