@@ -22,7 +22,6 @@ COMMANDS={
     'extract': ('音频分离、识别、对齐与扒谱流水线',('request',),('out',),()),
     'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
     'guide': ('查询本地音乐规则',('request',),(),()),
-    'backends': ('检查生成后端、可选启动和核验已有输出',(),(),('request',)),
     'doctor': ('检查音频运行环境',(),(),()),
     'create': ('根据想法、MIDI 或采样生成工程',('idea',),('out',),('midi','sample','backing','words','dry_only')),
     'sing': ('读取歌声请求并渲染',('request',),('out',),('dry_only',)),
@@ -35,10 +34,6 @@ COMMANDS={
     'bank-info': ('读取经典音源索引',('bank',),('out',),()),
     'review': ('读取导出目录的工程与检测报告，返回风险和建议',('folder',),(),()),
     'judge': ('前后对照判决底稿与候选的技术改善、保护项与响度复核',('request',),(),()),
-    'diffuse': ('通过可选扩散模型（默认 Lyria 4）生成或修订外部音频资产',('request',),('out',),()),
-    'diffuse-to-score': ('将扩散产物转为可编辑 format 1 谱面工程（backing 或 extract 扒谱模式）',('request',),('out',),()),
-    'web-ingest': ('将网页版音乐生成下载文件（如 Gemini/AI Studio Lyria）规范入库并可选一键转谱',('request',),('out',),()),
-    'auth': ('管理用户级共享长效凭据、代理与持久化网页配置（~/.config/muserelay/config.json）',(),(),('request',)),
 }
 ARRAYS={'lock','sample','scores'}
 
@@ -120,21 +115,6 @@ def call(name,arguments):
         return preview_revise(load(Path(a['score'])),read_json(a['patch']),
                               locks=a.get('lock',[]),allow_indices=a.get('allow'),
                               expected_digest=a.get('expected_digest'))
-    if name=='backends':
-        from diffusion import backends
-        return backends(read_json(a['request']) if 'request' in a else {})
-    if name=='diffuse':
-        from diffusion import generate
-        return generate(read_json(a['request']),a['out'])
-    if name=='diffuse-to-score':
-        from diffusion import to_score
-        return to_score(read_json(a['request']),a['out'])
-    if name=='web-ingest':
-        from diffusion import ingest_web
-        return ingest_web(read_json(a['request']),a['out'])
-    if name=='auth':
-        from diffusion import auth as run_auth
-        return run_auth(read_json(a['request']) if 'request' in a else {})
     if name=='bank-info':
         from classic import index
         rows=index(Path(a['bank']))
@@ -145,11 +125,9 @@ def call(name,arguments):
     import engine
     if name=='doctor':
         from devices import adapters,provider_dir
-        from diffusion import status as diffusion_status
         from native_core import backend
         return dict(dsp='native' if backend()[0] else 'python',adapters=adapters(),
                     directml_installed=(provider_dir()/'onnxruntime').is_dir(),
-                    diffusion=diffusion_status(),
                     python=sys.version.split()[0],ffmpeg=engine.imageio_ffmpeg.get_ffmpeg_version(),
                     numpy=engine.np.__version__,engine='ready')
     if name=='analyze':
