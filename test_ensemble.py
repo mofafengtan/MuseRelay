@@ -36,3 +36,22 @@ class Ensemble(unittest.TestCase):
         y = np.sin(np.arange(SR)*220*2*np.pi/SR)
         out = sing_clip(np.column_stack((y,y)),2)
         self.assertAlmostEqual(int(np.argmax(abs(np.fft.rfft(out[:,0])))),247,delta=2)
+    def test_shared_gain(self):
+        import json,hashlib
+        from ensemble import perform,save,decode
+        from scipy.io import wavfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            x=np.zeros((SR,2),'f')
+            x[-100:]=.06
+            wavfile.write(p/'a.wav',SR,x)
+            wavfile.write(p/'drums.wav',SR,np.full_like(x,.3))
+            save(p/'analysis.json',dict(pcm_sha256=hashlib.sha256(x.tobytes()).hexdigest(),profile={}))
+            save(p/'s.json',dict(start=1,end=2,bpm=120,tracks=dict(drums=[[1,36,.3,90]]),
+                gain=dict(drums=.8),kit={'36':[0,.3]},return_db=6))
+            perform(dict(prepared=p,audio=p/'a.wav',score=p/'s.json'),p/'take')
+            z=decode(p/'take/mix.wav',2)
+            np.testing.assert_array_equal(z[:SR],x)
+            parts=sum(decode(p/'take'/(n+'.wav'),2) for n in ['drums','release'])
+            np.testing.assert_allclose(z[SR:],parts[SR:],atol=1e-6)
+            self.assertLessEqual(abs(z).max(),.971)

@@ -302,6 +302,19 @@ def perform(req,out):
     if not np.isfinite(peak) or peak<1e-5:
         raise ValueError('invalid render')
     scale = min(1,.97/peak)
+    if 'return_db' in score:
+        from scipy.ndimage import maximum_filter1d, uniform_filter1d
+        gain = float(score['return_db'])
+        if not -12 <= gain <= 9:
+            raise ValueError('return_db outside -12..9')
+        ceiling = maximum_filter1d(abs(result[first:]).max(axis=1),size=4411)
+        envelope = np.minimum(10**(gain/20),.97/np.maximum(ceiling,1e-8))
+        curve = uniform_filter1d(envelope,size=2205)[:,None]
+        scale = float(curve.max())
+        report['gain_min'] = float(curve.min())
+        for bus in buses.values():
+            bus[first:] *= curve/scale
+        result[first:] *= curve/scale
     result[first:] *= scale
     for name,bus in buses.items():
         wavfile.write(out/(name+'.wav'),SR,bus*scale)
