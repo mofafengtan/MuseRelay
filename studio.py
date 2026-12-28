@@ -17,6 +17,9 @@ def __getattr__(key):
     raise AttributeError(key)
 
 def main():
+    if sys.argv[1:2]==['study']:
+        from study import main as study_main
+        return study_main(sys.argv[2:])
     parser=argparse.ArgumentParser()
     commands=parser.add_subparsers(dest='cmd',required=True)
     for name,(description,pos,required,optional) in COMMANDS.items():
@@ -25,6 +28,7 @@ def main():
         for k in required+optional:
             action='append' if k in ('sample','lock') else 'store_true' if k=='dry_only' else 'store'
             cmd.add_argument('--'+k.replace('_','-'),action=action,required=k in required)
+    commands.add_parser('study',help='手动学习、实验与复验，详见 STUDY.md')
     commands.add_parser('tools',help='显示工具参数')
     worker=commands.add_parser('worker',help='运行临时 JSONL 会话')
     worker.add_argument('--idle',type=int,default=90)
