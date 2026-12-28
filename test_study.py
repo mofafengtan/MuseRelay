@@ -265,3 +265,56 @@ class Study(unittest.TestCase):
             shifted["timing"]["lead_onsets"], control["timing"]["lead_onsets"]
         )
         self.assertLess(len(shifted["timing"]["gaps"]), len(control["timing"]["gaps"]))
+
+
+class GatewayRouting(unittest.TestCase):
+    def test_browser_separation(self):
+        import json
+        import subprocess
+        import wave
+        from pathlib import Path
+
+        from study_provider import gateway
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "source.wav"
+            with wave.open(str(src), "wb") as clip:
+                clip.setparams((1, 2, 8000, 0, "NONE", ""))
+                clip.writeframes(bytes(16000))
+            calls = []
+
+            def run(cmd, **kw):
+                calls.append(cmd[1])
+                if cmd[1] == "task":
+                    data = {"active_task_ids": []}
+                elif cmd[1] == "doctor":
+                    data = {
+                        "checks": [
+                            {"name": k, "status": "pass"}
+                            for k in (
+                                "gateway",
+                                "delegate_mode",
+                                "cdp_connection",
+                                "gemini_login",
+                                "gemini_input",
+                            )
+                        ]
+                    }
+                elif cmd[1] == "workspace":
+                    data = {"root": tmp, "fs_mode": "sandbox"}
+                else:
+                    payload = json.loads(kw["env"]["MR_REQUEST"])
+                    self.assertEqual(len(payload["files"]), int("doctor" in calls))
+                    data = {
+                        "status": "completed",
+                        "report": {"summary": '{"finding":"ok"}'},
+                    }
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps(data).encode(), b""
+                )
+
+            with patch("study_provider.subprocess.run", side_effect=run):
+                self.assertEqual(gateway(__file__, "test"), {"finding": "ok"})
+                self.assertNotIn("doctor", calls)
+                self.assertEqual(gateway(__file__, "test", [src]), {"finding": "ok"})
+                self.assertIn("doctor", calls)

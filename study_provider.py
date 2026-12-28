@@ -93,6 +93,45 @@ def node4(bridge, prompt, launch=False):
         c.close()
 
 
+def firefox_result(binary, task_id):
+    """Recover a read-only response. Never submit another message or approve UI."""
+    import re
+
+    require(
+        re.fullmatch(r"task_[0-9]{8}_[0-9]{6}_[a-zA-Z0-9]+", task_id), "bad task ID"
+    )
+    script = Path(binary).parent / "scripts" / "firefox_delegate.py"
+    spec = importlib.util.spec_from_file_location("mr_firefox", script)
+    ff = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ff)
+    matched = []
+    with ff.connect("ws://127.0.0.1:9383/session", proxy=None, open_timeout=6) as ws:
+        c = ff.BiDi(ws)
+        c.call("session.new", capabilities={"alwaysMatch": {"browserName": "firefox"}})
+        try:
+            for tab in c.call("browsingContext.getTree", maxDepth=0)["contexts"]:
+                if not tab["url"].startswith("https://gemini.google.com/"):
+                    continue
+                c.context = tab["context"]
+                text = c.page(
+                    "const t=document.querySelector('chat-window')?.innerText||'';return t.includes("
+                    + json.dumps(task_id)
+                    + ")?t.slice(t.lastIndexOf("
+                    + json.dumps(task_id)
+                    + "),t.length):''"
+                )
+                for _, body in re.findall(
+                    r"\[\[\[GL_RESULT_(\w+)\]\]\]\s*(.*?)\s*\[\[\[END_GL_RESULT_\1\]\]\]",
+                    text or "",
+                    re.DOTALL,
+                ):
+                    matched.append(json.loads(body))
+        finally:
+            c.call("session.end")
+    require(len(matched) == 1 and isinstance(matched[0], dict), "ambiguous response")
+    return {**matched[0], "_receipt": {"task_id": task_id, "status": "web_only"}}
+
+
 def gateway(binary, prompt, attachments=()):
     """Only send caller-approved blind exports. Never attach a project directory."""
     binary = Path(binary).resolve(strict=True)
@@ -107,22 +146,24 @@ def gateway(binary, prompt, attachments=()):
     require(
         not st.get("active_task_ids") and not st.get("active_task_id"), "gateway busy"
     )
-    checks = {
-        r["name"]: r["status"] for r in info("doctor", "--format", "json")["checks"]
-    }
-    require(
-        all(
-            checks.get(k) == "pass"
-            for k in [
-                "gateway",
-                "delegate_mode",
-                "cdp_connection",
-                "gemini_login",
-                "gemini_input",
-            ]
-        ),
-        "browser or human action required",
-    )
+    # Firefox BiDi bootstraps its own session. Only attachments need Chrome CDP.
+    if attachments:
+        checks = {
+            r["name"]: r["status"] for r in info("doctor", "--format", "json")["checks"]
+        }
+        require(
+            all(
+                checks.get(k) == "pass"
+                for k in [
+                    "gateway",
+                    "delegate_mode",
+                    "cdp_connection",
+                    "gemini_login",
+                    "gemini_input",
+                ]
+            ),
+            "browser or human action required",
+        )
     ws = info("workspace", "get")
     require(ws["fs_mode"] == "sandbox", "restricted workspace required")
     root = Path(ws["root"]).resolve()
@@ -133,7 +174,7 @@ def gateway(binary, prompt, attachments=()):
         args = []
         for i, src in enumerate(attachments):
             require(i < 2, "two blind files maximum")
-            dest = Path(temp) / (f"clip{i}.wav")
+            dest = Path(temp) / ("AB"[i] + ".wav")
             # Re-encode PCM only, discarding metadata and private file names.
             with wave.open(str(src), "rb") as f, wave.open(str(dest), "wb") as w:
                 require(f.getnframes() <= f.getframerate() * 600, "clip too long")
@@ -163,9 +204,10 @@ def gateway(binary, prompt, attachments=()):
             "-Command",
             (
                 "$p=$env:MR_REQUEST | ConvertFrom-Json; $a=@($p.files); "
-                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                "& $p.script -TargetDir $p.root -Mode new -Template recon -Mention Gemlatch "
-                "-TaskFile $p.task -Attach $a -TimeoutSec 240 -MaxStdoutBytes 16384; exit $LASTEXITCODE"
+                "$env:PYTHONUTF8='1'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "$extra=@{}; if($a.Count){$extra.Attach=$a; $extra.UseCdp=$true}; "
+                "& $p.script -TargetDir $p.root -Mode new -Template recon @extra "
+                "-TaskFile $p.task -TimeoutSec 240 -MaxStdoutBytes 16384; exit $LASTEXITCODE"
             ),
         ]
         run = subprocess.run(
@@ -175,11 +217,42 @@ def gateway(binary, prompt, attachments=()):
             timeout=300,
             env={**os.environ, "MR_REQUEST": json.dumps(payload)},
         )
-        require(run.returncode == 0, "gateway receipt needs checking")
         receipt = json.loads(run.stdout.decode("utf-8-sig"))
+        if (
+            not receipt.get("ok")
+            and receipt.get("status") != "completed"
+            and receipt.get("task_id")
+        ):
+            tid = receipt["task_id"]
+            task = info("task", "status", tid)["task"]
+            require(task["task_id"] == tid, "task mismatch")
+            if task["status"] == "completed":
+                receipt = task
+            elif not attachments and task["status"] == "claimed":
+                recovered = firefox_result(binary, tid)
+                # Close only our own terminal, read-only web reply if no MCP call is running.
+                current = info("task", "status")
+                if (
+                    current.get("active_task_ids") == [tid]
+                    and current.get("in_flight_calls") == 0
+                    and current["latest"]["task"]["status"] == "claimed"
+                    and current["latest"]["task"]["task_id"] == tid
+                ):
+                    info("task", "cancel", tid)
+                return recovered
+
+        require(
+            receipt.get("status") == "completed" or receipt.get("ok") is True,
+            "unconfirmed result",
+        )
         report = receipt.get("report") or receipt
         result = report.get("summary")
-        return json.loads(result) if isinstance(result, str) else result
+        if isinstance(result, str):
+            result = json.loads(
+                result.strip().removeprefix("```json").removesuffix("```").strip()
+            )
+        require(isinstance(result, dict), "expected structured summary")
+        return result
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ def engine(bridge, deadline):
             c.close()
 
 
-def ensure_gateway(binary, shortcut=None):
+def ensure_gateway(binary, shortcut=None, cdp=False):
     if os.name != "nt":
         raise RuntimeError("Windows launcher required")
     if not listening(3006):
@@ -58,7 +58,7 @@ def ensure_gateway(binary, shortcut=None):
                 break
         if not listening(3006):
             raise RuntimeError("gateway unavailable")
-    if not listening(9222):
+    if cdp and not listening(9222):
         script = (
             Path(binary).resolve(strict=True).parent / "scripts" / "start-chrome.ps1"
         )

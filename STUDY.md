@@ -19,7 +19,7 @@ run 同步运行，start 独立运行。工作进程使用同一解释器，启�
 - 生产环境用绝对路径。loopback 要求本机 OpenAI 风格 JSON 对话端点。命令从标准输入接收 UTF-8 提示，只向标准输出写一个 JSON 对象。Windows 安装版优先使用 local-python.txt 指向的解释器。
 - 4 号机可使用 [解释器, study_provider.py绝对路径, "node4", 已授权的连接模块路径]。只支持有 conn(4) 的本机可信 Python 模块，必须提供既有 SSH 访问。读取模型服务使用远端回环 18642。manage.node4 填同一模块路径时，服务未启动且两卡空闲才尝试临时加载约定的 Qwen3.6 GGUF，复用已有专用服务时不回收。模型与程序路径见 study_provider.py。新建服务有 900 秒硬超时。超过此时间的任务应采用单独管理的推理服务或拆分会话。
 - 单独指定 roles 可覆盖 research、card、score、analysis、production、listening、decision。听觉端仅接受实际具备听觉的服务，不能使用纯文字端。听觉、制作和裁决为可选步骤。缺少听觉端时停在 awaiting_listening。独立调用不能证明模型或评价质量，须先用有答案的材料盲测端点。
-- Gemini Web 命令为 [解释器, study_provider.py绝对路径, "gemlatch", gemlatch.exe绝对路径]。需要独立的可用沙箱工作区与已登录的浏览器。可选 manage.gateway 对象含 binary 和 shortcut，分别指向已核对的可执行文件和本机授权启动快捷方式。共享网关和浏览器在归属不明时留给用户，不强制退出。忙碌时不切换工作区。上传仅允许当前任务授权的提示和附件，绝不要向云端发送私人资料或配置。验证码、登录和 Allow/Deny 由用户决定。
+- Gemini Web 命令为 [解释器, study_provider.py绝对路径, "gemlatch", gemlatch.exe绝对路径]。需要独立的可用沙箱工作区与已登录的浏览器。可选 manage.gateway 对象含 binary 和 shortcut，分别指向已核对的可执行文件和本机授权启动快捷方式。普通文本默认走 Firefox BiDi 和 Gemini Auto，不依赖 CDP。音频附件走 CDP，在 manage.gateway 中加入 cdp 为 true 可按需启动专用浏览器。共享网关和浏览器在归属不明时留给用户，不强制退出。忙碌时不切换工作区。上传仅允许当前任务授权的提示和附件，绝不要向云端发送私人资料或配置。验证码、登录和 Allow/Deny 由用户决定。
 - session 与 start 支持用 uids 数组替代 uid，同时指定 seconds 和 calls，按任务、课程、探索依次执行显式清单。会话上限不能增加单项预算。开始新课题前检查余量；渲染等原子步骤允许收尾。存在不明确的外部回执时暂停队列。不同角色分别调用，每次请求独立，不能用同一份评语冒充多名评委。
 
 ## 实验及恢复
