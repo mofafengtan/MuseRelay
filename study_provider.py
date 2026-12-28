@@ -417,8 +417,14 @@ def firefox_neon(binary, prompt, attachments=(), tab_url=None, timeout=360):
                 nodes = c.call(
                     "browsingContext.locateNodes",
                     context=c.context,
-                    locator={"type": "css", "value": "input[type=file]"},
+                    locator={"type": "css", "value": 'input[type="file"][accept*="video"]'},
                 )["nodes"]
+                if not nodes:
+                    nodes = c.call(
+                        "browsingContext.locateNodes",
+                        context=c.context,
+                        locator={"type": "css", "value": "input[type=file]"},
+                    )["nodes"]
                 require(bool(nodes), "file input not found")
                 c.call(
                     "input.setFiles",
