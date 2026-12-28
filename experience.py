@@ -29,6 +29,12 @@ def store(kind,body,text=''):
     uid=hashlib.sha256((kind+raw).encode()).hexdigest()[:24]
     with connect() as db:
         new=db.execute('INSERT OR IGNORE INTO records VALUES(?,?,?)',(uid,kind,raw)).rowcount
+        if new and kind=='case' and text and enabled():
+            try:
+                import semantic
+                semantic.save(db,uid,text)
+            except Exception as exc:
+                warn_embedding(exc)
         if new and text:db.execute('INSERT INTO search VALUES(?,?)',(uid,' '.join(terms(text))))
     return dict(id=uid,created=bool(new),kind=kind)
 
@@ -101,28 +107,90 @@ def learn(r):
     body.update(scope=scope,verdict=verdict)
     if 'before' in r or 'after' in r:
         body['changes']=delta(read_json(r['before']),read_json(r['after']))
-    index_text=' '.join(_flatten_text(body.get(k,'')) for k in ('topic','action','condition','feedback','rejected_reasons','user_reaction'))
-    return store('case',body,index_text)
+    return store('case',body,case_text(body))
+
+def case_text(body):
+    return ' '.join(_flatten_text(body.get(k,'')) for k in ('topic','action','condition','feedback','rejected_reasons','user_reaction'))
+
+
+def enabled():
+    if os.getenv('MUSERELAY_SEMANTIC')=='0':return False
+    try:
+        from semantic import root
+        return (root()/'index.npz').is_file()
+    except ImportError:
+        return False
+
+def warn_embedding(exc):
+    import logging
+    logging.getLogger(__name__).warning("BGE unavailable (%s), using lexical retrieval",type(exc).__name__)
+
+def semantic_hits(query,db,result):
+    if not enabled():return {}
+    try:
+        from semantic import scores
+        from knowledge import RULES
+        from theory import card,cards
+        hits=scores(query,db)
+        public=sorted(((v,k) for k,v in hits.items() if not k.startswith('p:')),reverse=True)
+        for i,(score,key) in enumerate(public[:2]):
+            if score<0.62 and (i or score<0.57 or len(public)<2 or score-public[1][0]<0.07):break
+            uid=key[2:]
+            if key.startswith('t:') and uid in cards():
+                items=result['theory']
+                entry=card(uid)
+            elif key.startswith('g:') and uid in RULES:
+                items=result['general']
+                entry=dict(id=uid,direct=False,action=RULES[uid][2],source=RULES[uid][3])
+            else:continue
+            if len(items)<12 and not any(x['id']==uid for x in items):
+                items.append(dict(entry,semantic_score=round(score,4)))
+        return {k[2:]:v for k,v in hits.items() if k.startswith('p:')}
+    except Exception as exc:
+        warn_embedding(exc)
+        return {}
 
 def recall(query,project=None,private=True):
     result=dict(general=lookup(query),personal=[],technical=[],project=[],pending=[])
     from theory import search
     result['theory']=search(query)
     keys=terms(query)[:80]
-    if not private or not keys or not location().exists():return result
+    if not keys:return result
+    if not private or not location().exists():
+        semantic_hits(query,None,result)
+        return result
     with connect() as db:
+        hits=semantic_hits(query,db,result)
         rows=db.execute('SELECT records.id,body FROM search JOIN records ON records.id=search.id WHERE search MATCH ? ORDER BY bm25(search),records.id',
                         (' OR '.join('"'+k+'"' for k in keys),))
-        for uid,raw in rows:
+        candidates=dict(rows)
+        lexical=set(candidates)
+        for uid,score in sorted(hits.items(),key=lambda x:-x[1]):
+            if score<0.63 or uid in candidates:continue
+            row=db.execute("SELECT body FROM records WHERE kind='case' AND id=?",(uid,)).fetchone()
+            if row:candidates[uid]=row[0]
+        groups={k:[] for k in ('personal','technical','project','pending')}
+        ranks=dict.fromkeys(groups,0)
+        for uid,raw in candidates.items():
             case=json.loads(raw)
             if case['scope']=='project' and case['project']!=project:continue
             key='pending' if case['verdict']=='pending' else case['scope']
-            if len(result[key])<4:result[key].append(dict(id=uid,**case))
+            group=groups[key]
+            rank=ranks[key]
+            if uid in lexical:ranks[key]+=1
+            score=(1/(1+rank) if uid in lexical else 0)+max(0,hits.get(uid,0)-0.5)*2
+            item=dict(id=uid,**case)
+            if uid in hits:item['semantic_score']=round(hits[uid],4)
+            group.append((score,item))
+        for key,group in groups.items():
+            result[key]=[item for _,item in sorted(group,key=lambda x:-x[0])[:4]]
     return result
 
 def forget(uid):
     if not re.fullmatch('[a-f0-9]{24}',uid):raise ValueError('无效 ID')
     with connect() as db:
         db.execute('PRAGMA secure_delete=ON')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='case_embeddings'").fetchone():
+            db.execute('DELETE FROM case_embeddings WHERE id=?',(uid,))
         db.execute('DELETE FROM search WHERE id=?',(uid,))
         return dict(removed=bool(db.execute('DELETE FROM records WHERE id=?',(uid,)).rowcount))
