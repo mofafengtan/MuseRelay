@@ -438,7 +438,7 @@ def firefox_neon(binary, prompt, attachments=(), tab_url=None, timeout=360):
                     c,
                     f"return [...document.querySelectorAll('uploader-file-preview')].filter(e=>visible(e)&&/\\d:\\d\\d/.test(e.innerText||'')).length >= {need} "
                     f"|| buttons().filter(b=>/remove|cancel file|delete/i.test(label(b))).length >= {need}",
-                    30,
+                    90,
                 )
                 time.sleep(1.5)
 
