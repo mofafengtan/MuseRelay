@@ -360,7 +360,7 @@ def firefox_neon(binary, prompt, attachments=(), tab_url=None, timeout=360):
         full_prompt = (
             f"{tag}. Listen independently to the attached clip(s) ({', '.join(names)}). "
             "Describe only what you actually hear; do not infer from the picture. "
-            "Return strict JSON only. " + prompt
+            "Return strict JSON inside a ```json code block. " + prompt
         )
 
         with ff.connect("ws://127.0.0.1:9383/session", proxy=None, open_timeout=8) as ws:
@@ -456,6 +456,7 @@ def firefox_neon(binary, prompt, attachments=(), tab_url=None, timeout=360):
                 time.sleep(2.5)
 
                 deadline = time.monotonic() + max(30, float(timeout))
+                settled = 0
                 while time.monotonic() < deadline:
                     state = json.loads(
                         c.page(
@@ -479,7 +480,11 @@ def firefox_neon(binary, prompt, attachments=(), tab_url=None, timeout=360):
                         )
                     generating = any("stop response" in b.lower() for b in state["btns"])
                     if not generating and state["sent"] and state["count"] > prev_count:
-                        return _parse_json_reply(state["code"], state["txt"])
+                        settled += 1
+                        if settled >= 2 or state["code"]:
+                            return _parse_json_reply(state["code"], state["txt"])
+                    else:
+                        settled = 0
                     time.sleep(5)
                 raise TimeoutError("Neon listening response timeout")
             finally:
