@@ -255,18 +255,255 @@ def gateway(binary, prompt, attachments=()):
         return result
 
 
+def _load_firefox_delegate(binary):
+    p = Path(binary).resolve(strict=True)
+    script = p if p.name == "firefox_delegate.py" else p.parent / "scripts" / "firefox_delegate.py"
+    spec = importlib.util.spec_from_file_location("mr_firefox", script)
+    ff = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ff)
+    return ff
+
+
+def _wrap_wav_to_mp4(src, dest):
+    """Strip WAV metadata and wrap audio into a pure-black MP4 for Gemini video upload."""
+    import wave
+
+    import imageio_ffmpeg as ffmpeg
+
+    with wave.open(str(src), "rb") as f:
+        rate = f.getframerate()
+        frames = f.getnframes()
+        require(rate > 0 and frames > 0, "empty audio")
+        dur = frames / rate
+        require(dur <= 600, "clip too long")
+        params = f.getparams()
+        pcm = f.readframes(frames)
+    clean_wav = Path(dest).with_suffix(".wav")
+    with wave.open(str(clean_wav), "wb") as w:
+        w.setparams(params)
+        w.writeframes(pcm)
+    try:
+        exe = ffmpeg.get_ffmpeg_exe()
+        subprocess.run(
+            [
+                exe,
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c=black:s=320x180:r=10:d={dur:.2f}",
+                "-i",
+                str(clean_wav),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ar",
+                "48000",
+                "-shortest",
+                str(dest),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+    finally:
+        clean_wav.unlink(missing_ok=True)
+    return dur
+
+
+def _parse_json_reply(code_blocks, fallback_text=""):
+    for raw in code_blocks or ():
+        s = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    text = (fallback_text or "").strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if 0 <= start < end:
+        obj = json.loads(text[start : end + 1])
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError("expected structured JSON object from Neon")
+
+
+def firefox_neon(binary, prompt, attachments=(), tab_url=None, timeout=360):
+    """Blind audio listening via Firefox BiDi + Gemini Neon using pure-black MP4 containers.
+
+    Never clicks Agree/Allow/Deny/Login prompts; fails closed if human confirmation is needed.
+    """
+    import secrets
+    import tempfile
+
+    require(1 <= len(attachments) <= 2, "one or two blind clips required")
+    ff = _load_firefox_delegate(binary)
+    tag = "MR-L-" + secrets.token_hex(4)
+
+    with tempfile.TemporaryDirectory(prefix="mr-neon-") as temp:
+        mp4s = []
+        names = []
+        for i, src in enumerate(attachments):
+            name = f"clip{'AB'[i]}.mp4"
+            dest = Path(temp) / name
+            _wrap_wav_to_mp4(src, dest)
+            mp4s.append(str(dest))
+            names.append(name)
+
+        full_prompt = (
+            f"{tag}. Listen independently to the attached clip(s) ({', '.join(names)}). "
+            "Describe only what you actually hear; do not infer from the picture. "
+            "Return strict JSON only. " + prompt
+        )
+
+        with ff.connect("ws://127.0.0.1:9383/session", proxy=None, open_timeout=8) as ws:
+            c = ff.BiDi(ws)
+            c.call("session.new", capabilities={"alwaysMatch": {"browserName": "firefox"}})
+            try:
+                if tab_url:
+                    tree = c.call("browsingContext.getTree", maxDepth=0)["contexts"]
+                    target = next(
+                        (t["context"] for t in tree if tab_url in t.get("url", "")), None
+                    )
+                    require(target is not None, "Neon conversation tab not found")
+                    c.context = target
+                else:
+                    c.navigate("https://gemini.google.com/app?hl=en")
+                    ff.wait_page(
+                        c,
+                        "return !!editor() && buttons().some(b=>/open mode picker/i.test(label(b)))",
+                        40,
+                    )
+                    if not c.page("return buttons().some(b=>/currently Neon$/i.test(label(b)))"):
+                        c.page("buttons().find(b=>/open mode picker/i.test(label(b))).click()")
+                        ff.wait_page(
+                            c,
+                            "const b=[...document.querySelectorAll('*')].filter(x=>visible(x)&&x.innerText?.trim()==='Neon').at(-1);if(b)b.click();return !!b",
+                            15,
+                        )
+                        ff.wait_page(
+                            c, "return buttons().some(b=>/currently Neon$/i.test(label(b)))", 15
+                        )
+                    time.sleep(1.0)
+
+                require(
+                    c.page(
+                        "return buttons().some(b=>/currently Neon$/i.test(label(b))) "
+                        "&& !buttons().some(b=>label(b)==='Stop response')"
+                    ),
+                    "Neon tab busy or not in Neon mode",
+                )
+                prev_count = int(
+                    c.page("return document.querySelectorAll('model-response').length") or 0
+                )
+
+                if not c.page("return !!document.querySelector('input[type=file]')"):
+                    c.page(
+                        "const b=buttons().find(x=>/open upload file menu|add files|upload/i.test(label(x)));if(b)b.click();"
+                    )
+                    time.sleep(0.8)
+                    c.page(
+                        "const b=buttons().find(x=>/upload files?/i.test(label(x)));if(b)b.click();"
+                    )
+                    time.sleep(0.8)
+
+                nodes = c.call(
+                    "browsingContext.locateNodes",
+                    context=c.context,
+                    locator={"type": "css", "value": "input[type=file]"},
+                )["nodes"]
+                require(bool(nodes), "file input not found")
+                c.call(
+                    "input.setFiles",
+                    context=c.context,
+                    element={"sharedId": nodes[-1]["sharedId"]},
+                    files=mp4s,
+                )
+
+                need = len(mp4s)
+                ff.wait_page(
+                    c,
+                    f"return buttons().filter(b=>/remove|cancel file|delete/i.test(label(b))).length >= {need}",
+                    30,
+                )
+                time.sleep(1.5)
+
+                require(
+                    c.page(
+                        "const e=editor();e.focus();return document.execCommand('insertText',false,"
+                        + json.dumps(full_prompt)
+                        + ")"
+                    ),
+                    "prompt insertion failed",
+                )
+                ff.wait_page(
+                    c,
+                    "return editor().innerText.includes("
+                    + json.dumps(tag)
+                    + ") && buttons().some(b=>/^send( message| prompt)?$/i.test(label(b)) && !b.disabled)",
+                    15,
+                )
+                c.page(
+                    "buttons().find(b=>/^send( message| prompt)?$/i.test(label(b)) && !b.disabled).click()"
+                )
+                time.sleep(2.5)
+
+                deadline = time.monotonic() + max(30, float(timeout))
+                while time.monotonic() < deadline:
+                    state = json.loads(
+                        c.page(
+                            "const btns=buttons().map(label).filter(x=>/agree|allow once|stop response/i.test(x));"
+                            "const resps=[...document.querySelectorAll('model-response')];"
+                            "const last=resps.at(-1);"
+                            "const code=last?[...last.querySelectorAll('code,pre')].map(e=>e.textContent):[];"
+                            "const txt=last?last.innerText:'';"
+                            "const cw=document.querySelector('chat-window')?.innerText||'';"
+                            "return JSON.stringify({btns,count:resps.length,sent:cw.includes("
+                            + json.dumps(tag)
+                            + "),code,txt});"
+                        )
+                    )
+                    if any(
+                        "agree" in b.lower() or "allow once" in b.lower()
+                        for b in state["btns"]
+                    ):
+                        raise RuntimeError(
+                            "human_action_required: confirm video upload or permission in Firefox"
+                        )
+                    generating = any("stop response" in b.lower() for b in state["btns"])
+                    if not generating and state["sent"] and state["count"] > prev_count:
+                        return _parse_json_reply(state["code"], state["txt"])
+                    time.sleep(5)
+                raise TimeoutError("Neon listening response timeout")
+            finally:
+                c.call("session.end")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("provider", choices=["node4", "loopback", "gemlatch"])
+    parser.add_argument("provider", choices=["node4", "loopback", "gemlatch", "firefox_neon"])
     parser.add_argument("path")
     parser.add_argument("--launch", action="store_true")
     parser.add_argument("--attach", action="append", default=[])
+    parser.add_argument("--tab-url", default=None)
+    parser.add_argument("--timeout", type=int, default=360)
     args = parser.parse_args()
     prompt = sys.stdin.buffer.read().decode("utf8")
     if args.provider == "node4":
         result = node4(args.path, prompt, args.launch)
     elif args.provider == "gemlatch":
         result = gateway(args.path, prompt, args.attach)
+    elif args.provider == "firefox_neon":
+        result = firefox_neon(
+            args.path, prompt, args.attach, tab_url=args.tab_url, timeout=args.timeout
+        )
     else:
         port = int(args.path)
         result = complete(

@@ -318,3 +318,115 @@ class GatewayRouting(unittest.TestCase):
                 self.assertNotIn("doctor", calls)
                 self.assertEqual(gateway(__file__, "test", [src]), {"finding": "ok"})
                 self.assertIn("doctor", calls)
+
+
+class FirefoxNeonListening(unittest.TestCase):
+    def test_parse_json_reply(self):
+        from study_provider import _parse_json_reply
+
+        self.assertEqual(
+            _parse_json_reply(['```json\n{"heard": true, "verdict": "A"}\n```']),
+            {"heard": True, "verdict": "A"},
+        )
+        self.assertEqual(
+            _parse_json_reply([], 'prefix {"heard": false} suffix'),
+            {"heard": False},
+        )
+        with self.assertRaises(ValueError):
+            _parse_json_reply(["not json"], "still not json")
+
+    def test_firefox_neon_ab_and_agree_gate(self):
+        import json
+        from contextlib import contextmanager
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from study_provider import firefox_neon
+
+        with self.assertRaises(ValueError):
+            firefox_neon(__file__, "listen", [])
+
+        uploaded = []
+
+        class FakeBiDi:
+            def __init__(self, ws):
+                self.context = None
+                self.agree = ws.agree
+                self.polls = 0
+
+            def call(self, method, **params):
+                if method == "browsingContext.getTree":
+                    return {
+                        "contexts": [
+                            {
+                                "context": "tab1",
+                                "url": "https://gemini.google.com/app/testtab?hl=en",
+                            }
+                        ]
+                    }
+                if method == "browsingContext.locateNodes":
+                    return {"nodes": [{"sharedId": "file-input"}]}
+                if method == "input.setFiles":
+                    uploaded.extend(params["files"])
+                return {}
+
+            def page(self, code):
+                if "currently Neon" in code:
+                    return True
+                if "model-response').length" in code:
+                    return 2
+                if "input[type=file]" in code:
+                    return True
+                if "execCommand('insertText'" in code:
+                    return True
+                if "cw.includes" in code:
+                    self.polls += 1
+                    if self.agree:
+                        return json.dumps(
+                            {"btns": ["Agree"], "count": 2, "sent": True, "code": [], "txt": ""}
+                        )
+                    return json.dumps(
+                        {
+                            "btns": [],
+                            "count": 3,
+                            "sent": True,
+                            "code": ['{"heard": true, "verdict": "A", "observations": {}}'],
+                            "txt": "",
+                        }
+                    )
+                return True
+
+        def make_ff(agree=False):
+            @contextmanager
+            def fake_connect(*_a, **_kw):
+                yield SimpleNamespace(agree=agree)
+
+            return SimpleNamespace(
+                connect=fake_connect,
+                BiDi=FakeBiDi,
+                wait_page=lambda *_a, **_kw: None,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "secret_a.wav"
+            b = Path(tmp) / "secret_b.wav"
+            a.write_bytes(b"a")
+            b.write_bytes(b"b")
+
+            with (
+                patch("study_provider._load_firefox_delegate", return_value=make_ff(False)),
+                patch("study_provider._wrap_wav_to_mp4", return_value=12.0),
+                patch("study_provider.time.sleep"),
+            ):
+                res = firefox_neon(__file__, "compare", [a, b], tab_url="testtab")
+                self.assertEqual(res["heard"], True)
+                self.assertEqual(res["verdict"], "A")
+                self.assertEqual([Path(p).name for p in uploaded], ["clipA.mp4", "clipB.mp4"])
+
+            with (
+                patch("study_provider._load_firefox_delegate", return_value=make_ff(True)),
+                patch("study_provider._wrap_wav_to_mp4", return_value=12.0),
+                patch("study_provider.time.sleep"),
+                self.assertRaisesRegex(RuntimeError, "human_action_required"),
+            ):
+                firefox_neon(__file__, "compare", [a], tab_url="testtab")
