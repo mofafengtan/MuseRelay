@@ -23,10 +23,65 @@ def matrix(rows):
     if a.ndim!=2 or not a.size or not np.isfinite(a).all() or abs(a).max()>1e12:raise ValueError('无效特征')
     return a
 
+def deoverlap(r):
+    cfg=load(r['score'])
+    lead=deepcopy(cfg.get('lead',[]))
+    units=cfg.get('units') or {}
+    lyrics=cfg.get('lyrics') or []
+    if not lead or not units or len(lyrics)!=len(lead):
+        raise ValueError('deoverlap 需要包含 lead、units 与等长 lyrics 的采样谱面')
+    margin_ms=float(r.get('margin_ms',2.0))
+    tail_fade_ms=int(r.get('tail_fade_ms',24))
+    tail_fade_db=float(r.get('tail_fade_db',-4.5))
+    min_dur_ms=float(r.get('min_dur_ms',50.0))
+    if not 0<=margin_ms<=50 or not 0<=tail_fade_ms<=120 or not -24<=tail_fade_db<=0 or not 32<=min_dur_ms<=200:
+        raise ValueError('deoverlap 参数越界')
+    def ahead_s(key,dur_s):
+        u=units.get(key)
+        if not u:raise ValueError(f'未知采样键: {key}')
+        head=min(int(u.get('head_ms',15)),round(.25*dur_s*1000))
+        return max(0,head-5)/1000.0
+    collisions=[];max_ov=0.0;adjusted=0
+    expr=deepcopy(cfg.get('expression') or {})
+    for i in range(len(lead)-1):
+        t0,p0,d0,v0=lead[i];t1,_,d1,_=lead[i+1]
+        a1=ahead_s(lyrics[i+1],d1)
+        ov_ms=(t0+d0-(t1-a1))*1000.0
+        if ov_ms>margin_ms:
+            max_ov=max(max_ov,ov_ms)
+            if len(collisions)<30:
+                collisions.append(dict(index=i,s=round(t0,3),key=lyrics[i],next_key=lyrics[i+1],overlap_ms=round(ov_ms,2)))
+            new_d=max(min_dur_ms/1000.0,(t1-a1-margin_ms/1000.0)-t0)
+            new_d=round(min(d0,new_d),3)
+            if new_d<d0:
+                lead[i][2]=new_d;adjusted+=1
+                dur_ms=int(round(new_d*1000))
+                k=str(i);opt=dict(expr.get(k) or {})
+                for fld in ('cents','gain_db'):
+                    if fld in opt and opt[fld]:
+                        pts=[]
+                        for ms,val in opt[fld]:
+                            nms=min(dur_ms,int(ms))
+                            if not pts or nms>pts[-1][0]:pts.append([nms,val])
+                        if len(pts)>=2:opt[fld]=pts
+                        else:opt.pop(fld,None)
+                if tail_fade_ms>0 and dur_ms>=tail_fade_ms+30 and 'gain_db' not in opt:
+                    opt['gain_db']=[[0,0.0],[dur_ms-tail_fade_ms,0.0],[dur_ms,round(tail_fade_db,2)]]
+                if opt:expr[k]=opt
+    rem=0
+    for i in range(len(lead)-1):
+        t0,_,d0,_=lead[i];t1,_,d1,_=lead[i+1]
+        if (t0+d0-(t1-ahead_s(lyrics[i+1],d1)))*1000.0>margin_ms+0.5:rem+=1
+    return dict(status='proposal',collision_count=len(collisions) if adjusted<=30 else adjusted,
+                adjusted=adjusted,remaining_collisions=rem,max_collision_ms=round(max_ov,2),
+                collisions=collisions,lead=lead,expression=expr)
+
 def lab(r):
     if r.get('op')=='form':
         from structure import analyze_form
         return analyze_form(r)
+    if r.get('op')=='deoverlap':
+        return deoverlap(r)
     lib=core()
     if r['op']=='peak':
         from voice import decode

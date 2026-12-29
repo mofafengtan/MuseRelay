@@ -4,7 +4,7 @@ Agent 先找用户已有的干声、分轨、歌词和谱面。已有可靠人�
 
 ## 环境
 
-Windows 混音分离默认按设备自动选择，细节与安装见 [原生核心](NATIVE.md)。使用 device 为 cpu 可复现原 CPU 后端。
+Windows 混音分离默认按设备自动选择，细节与安装见 [原生核心](NATIVE.md)。使用 device 为 cpu 可复现原 CPU 后端。请求可选 `separator`：`kim`（默认，DirectML 核显/独显快速跑 `Kim_Vocal_2.onnx`）、`roformer`（CUDA 独显跑 `model_bs_roformer_ep_317_sdr_12.9755.ckpt`）、`roformer-inst`（CUDA 独显双专精：`melband_roformer_inst_v2.ckpt` 伴奏 + `BS-Roformer ep_317` 人声，实测效果最佳）或 `auto`（有 CUDA 独显且双权重已缓存时优先走 `roformer-inst`，否则回退 `roformer` 或 DirectML `kim`）。Roformer 运行库需锁 `rotary-embedding-torch==0.6.5` 并用 FP32（`use_autocast=False`）。实测经验：复杂合唱/铜管曲目下，6 轨单模型与端到端自动扒谱重奏均不如双专精分轨或“现成准确 MIDI + `sf2-render`（`MuseScore_General.sf2`）”。
 
 仅按需要在隔离环境安装 requirements-analysis.txt。模型在 MUSERELAY_MODELS 指定的目录，默认 Windows 为本地应用数据下的 MuseRelay/models/v07。调用 python setup_models.py separation speech 可分别下载或校验两个后端，使用 SHA-256 校验，不上传素材。首次下载需要网络和临时磁盘空间。模型权重不随版本库分发，使用者应核对各自许可。
 

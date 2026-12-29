@@ -40,6 +40,28 @@ class TestRefine(unittest.TestCase):
             ans=api.call('refine',dict(request=str(req),out=str(self.d/method)))
             self.assertLess(ans['after'],ans['before'])
             self.assertTrue(np.array_equal(y[15000:],audio(method)[15000:]))
+    def test_deoverlap(self):
+        sc=dict(bpm=120,root=str(self.d),
+                units={'哈':{'file':'ha.wav','hz':440,'vowel_ms':[20,120],'head_ms':25},
+                       '基':{'file':'ji.wav','hz':440,'vowel_ms':[25,130],'head_ms':27},
+                       '米':{'file':'mi.wav','hz':440,'vowel_ms':[10,300],'head_ms':10}},
+                lead=[[0.0,69,0.2,0.9],[0.2,72,0.2,0.9],[0.4,74,0.4,0.9]],
+                lyrics=['哈','基','米'])
+        sp=self.d/'sample_score.json';dump(sp,sc)
+        req=self.d/'deov.json';dump(req,dict(op='deoverlap',score=str(sp)))
+        ans=api.call('music-lab',dict(request=str(req)))
+        self.assertEqual(ans['status'],'proposal')
+        self.assertEqual(ans['adjusted'],2)
+        self.assertEqual(ans['remaining_collisions'],0)
+        self.assertGreater(ans['max_collision_ms'],15.0)
+        self.assertLess(ans['lead'][0][2],0.2)
+        self.assertIn('gain_db',ans['expression']['0'])
+        # Applying proposal must yield zero collisions on re-check
+        sp2=self.d/'sample_score2.json'
+        dump(sp2,dict(sc,lead=ans['lead'],expression=ans['expression']))
+        ans2=refine.lab(dict(op='deoverlap',score=str(sp2)))
+        self.assertEqual(ans2['adjusted'],0)
+        self.assertEqual(ans2['remaining_collisions'],0)
     def test_reject(self):
         out=self.d/'window'
         result=refine.optimize(dict(score=self.p,indices=[1],target_dbfs=[-24],pre_ms=10),out)

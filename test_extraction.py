@@ -73,3 +73,9 @@ class ImportAudio(unittest.TestCase):
             write_wave(p/'ref.wav',y)
             self.assertTrue(write_silence(p/'new.wav',p/'x.wav',len(y)))
             self.assertEqual((p/'new.wav').read_bytes(),(p/'ref.wav').read_bytes())
+
+    def test_separator_validation(self):
+        from gpu_backend import split
+        x=np.zeros((1024,2),'f')
+        with self.assertRaises(ValueError):split(x,'auto','unknown')
+        with self.assertRaises(ValueError):split(x,'bad','kim')
