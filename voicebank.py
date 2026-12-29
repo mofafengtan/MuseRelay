@@ -11,9 +11,23 @@ from cache04 import fingerprint
 AUDIO={'.wav','.flac','.mp3','.ogg','.aac','.m4a','.opus','.aiff','.mp4','.mkv','.webm'}
 NAMES={'ha60':'哈','ha72':'哈','ji60':'基','mi60':'米','man':'曼','bo':'波','chick':'鸡'}
 
+def _default_hachimi_bank():
+    rel=Path('hachimi-otomad/references/hachimi-bank.json')
+    candidates=[
+        Path(__file__).resolve().parent.parent/rel,
+        Path.home()/'.codex/skills'/rel,
+        Path.home()/'.agents/skills'/rel,
+        Path.home()/'.qoder/skills'/rel,
+        Path.home()/'.dsh/skills'/rel,
+        Path.home()/'.dsh/profiles/desktop/.dsh/skills'/rel,
+    ]
+    for p in candidates:
+        if p.is_file():return p
+    return candidates[1]
+
 def catalog(path=None):
     explicit=path is not None
-    path=Path(path) if explicit else Path.home()/'.codex/skills/hachimi-otomad/references/hachimi-bank.json'
+    path=Path(path) if explicit else _default_hachimi_bank()
     result=defaultdict(list)
     if explicit and not path.is_file():raise FileNotFoundError(path)
     if path.is_file():
