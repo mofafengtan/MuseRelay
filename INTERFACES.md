@@ -18,6 +18,7 @@
 | Codex | `codex` | `~/.codex/skills/<skill-name>` | 全局技能目录 |
 | Qoder | `qoder` | `~/.qoder/skills/<skill-name>` | 支持自动触发与 `/<skill-name>` 手动调用；更新后 CLI 可用 `/skills reload` 刷新 |
 | DeepSeek Harness (`dsh`) | `dsh`（别名 `deepseek`、`deepseek-harness`） | `~/.dsh/skills/<skill-name>` | 支持渐进式按需加载（`whenToUse` + `ctx.skills.get`） |
+| DeepSeek Harness Desktop | `dsh-desktop`（别名 `deepseek-desktop`） | `~/.dsh/profiles/desktop/.dsh/skills/<skill-name>` | 桌面端独立 profile 技能目录 |
 
 需要精简版与完全体在同一宿主并存时，可使用 `--edition lite --skill-name muserelay` 与 `--edition full --skill-name muserelay-full`，`release.py` 会自动把目标目录 `SKILL.md` 的 frontmatter `name:` 改写为对应目录名。
 

@@ -47,9 +47,13 @@ HOST_TARGETS = {
     'qoder': ('.qoder', 'skills'),
     'dsh': ('.dsh', 'skills'),
 }
+EXTRA_HOST_TARGETS = {
+    'dsh-desktop': ('.dsh', 'profiles', 'desktop', '.dsh', 'skills'),
+}
 HOST_ALIASES = {
     'deepseek': 'dsh',
     'deepseek-harness': 'dsh',
+    'deepseek-desktop': 'dsh-desktop',
 }
 DEFAULT_SKILL_NAME = 'muserelay'
 
@@ -93,15 +97,16 @@ def resolve_install_targets(target=None, host=None, home=None, skill_name=DEFAUL
     if target is not None:
         targets.append(Path(target).expanduser().resolve())
     if host:
+        all_hosts = {**HOST_TARGETS, **EXTRA_HOST_TARGETS}
         hosts = tuple(HOST_TARGETS) if host == 'all' else (HOST_ALIASES.get(host, host),)
         for h in hosts:
-            if h not in HOST_TARGETS:
+            if h not in all_hosts:
                 raise ValueError(f'Unknown host preset: {h!r}')
-            p = base.joinpath(*HOST_TARGETS[h], skill_name).resolve()
+            p = base.joinpath(*all_hosts[h], skill_name).resolve()
             if p not in targets:
                 targets.append(p)
     if not targets:
-        raise ValueError('Specify --target or --host (antigravity / codex / qoder / dsh / all)')
+        raise ValueError('Specify --target or --host (antigravity / codex / qoder / dsh / dsh-desktop / all)')
     return targets
 
 
@@ -507,7 +512,7 @@ def main(argv=None):
     p.add_argument('--edition', choices=(*EDITIONS, 'both'), default=EDITION_FULL)
     p.add_argument('--allow-dirty', action='store_true')
 
-    host_choices = (*HOST_TARGETS, *HOST_ALIASES, 'all')
+    host_choices = (*HOST_TARGETS, *EXTRA_HOST_TARGETS, *HOST_ALIASES, 'all')
     s = sub.add_parser('sync-install', help='Sync runtime files to installed skill directory(ies), keeping local-*.txt')
     s.add_argument('--target', type=Path)
     s.add_argument('--host', choices=host_choices)
