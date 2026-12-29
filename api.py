@@ -3,8 +3,24 @@ from pathlib import Path
 import sys
 from project import load,read_json,dump,revise,preview_revise,digest
 
+_HERE=Path(__file__).resolve().parent
+OPTIONAL_MODULES={
+    'theory': 'theory',
+    'guide-vocal': 'guide_vocal',
+    'voice-clone': 'vocal_clone',
+    'parts-prepare': 'ensemble',
+    'parts-render': 'ensemble',
+}
+
+def has_module(name):
+    return (_HERE/(name+'.py')).is_file()
+
+def edition():
+    extras=('study','theory','ensemble','guide_vocal','vocal_clone','semantic')
+    return 'full' if any(has_module(m) for m in extras) else 'lite'
+
 # positional arguments, required options, optional options
-COMMANDS={
+_ALL_COMMANDS={
     'theory': ('编谱计划、谱面评估或限域修订',('request',),(),('out',)),
     'guide-vocal': ('绮萱 DiffSinger 导唱和可选本机换声',('request',),('out',),()),
     'voice-clone': ('用本地 Seed-VC 零样本复刻参考人声音色',('request',),(),('out',)),
@@ -31,6 +47,7 @@ COMMANDS={
     'create': ('根据想法、MIDI 或采样生成工程',('idea',),('out',),('midi','sample','backing','words','dry_only')),
     'sing': ('读取歌声请求并渲染',('request',),('out',),('dry_only',)),
     'render': ('渲染一份工程',('score',),('out',),('dry_only',)),
+    'sf2-render': ('用 FluidSynth 与标准 SF2 音色库渲染 MIDI',('midi',),('out',),('soundfont','gain')),
     'revise': ('保护指定字段并另存修订',('score','patch'),('out','feedback'),('lock','dry_only','allow','expected_digest')),
     'preview-revise': ('预演局部修订的变动事件、过渡区间、保护区与底稿摘要校验',('score','patch'),(),('lock','allow','expected_digest')),
     'batch': ('顺序渲染一批独立工程',('scores',),('out',),('dry_only',)),
@@ -40,6 +57,7 @@ COMMANDS={
     'review': ('读取导出目录的工程与检测报告，返回风险和建议',('folder',),(),()),
     'judge': ('前后对照判决底稿与候选的技术改善、保护项与响度复核',('request',),(),()),
 }
+COMMANDS={k:v for k,v in _ALL_COMMANDS.items() if k not in OPTIONAL_MODULES or has_module(OPTIONAL_MODULES[k])}
 ARRAYS={'lock','sample','scores'}
 
 def schema(name):
@@ -115,6 +133,9 @@ def call(name,arguments):
     if name=='extract':
         from extraction import extract
         return extract(read_json(a['request']),Path(a['out']))
+    if name=='sf2-render':
+        from sf2_render import render_sf2
+        return render_sf2(a['midi'],a['out'],a.get('soundfont','auto'),a.get('gain','0.75'))
     if name=='voice-build':
         from voicebank import export
         return export(a['source'],a['out'],a.get('reference'))
@@ -143,7 +164,7 @@ def call(name,arguments):
     if name=='doctor':
         from devices import adapters,provider_dir
         from native_core import backend
-        return dict(dsp='native' if backend()[0] else 'python',adapters=adapters(),
+        return dict(edition=edition(),dsp='native' if backend()[0] else 'python',adapters=adapters(),
                     directml_installed=(provider_dir()/'onnxruntime').is_dir(),
                     python=sys.version.split()[0],ffmpeg=engine.imageio_ffmpeg.get_ffmpeg_version(),
                     numpy=engine.np.__version__,engine='ready')
@@ -159,13 +180,15 @@ def call(name,arguments):
         return dict(notes=engine.make_midi(events,['lead'],500000,out),tempo='reference_only')
     if name=='batch':
         return engine.batch([Path(x) for x in a['scores']],out,dry)
+    preflight=None
     if name=='sing':
         from singing import build
         cfg=build(read_json(a['request']))
     elif name=='create':
         from craft import fit_words
-        from theory import plan
-        preflight=plan(a['idea'])
+        if has_module('theory'):
+            from theory import plan
+            preflight=plan(a['idea'])
         cfg=engine.plan(a['idea'],Path(a['midi']) if 'midi' in a else None,a.get('sample',()),a.get('backing'))
         if 'words' in a:fit_words(cfg,read_json(a['words']))
     else:
@@ -184,12 +207,15 @@ def call(name,arguments):
                     cfg=load(base/'score.json')
             cfg=revise(cfg,read_json(a['patch']),a['feedback'],a.get('lock',[]),score.resolve().parent.name,
                        allow_indices=a.get('allow'))
-    from theory import evaluate
-    audit,_=evaluate(cfg)
-    if name=='create':
-        audit['preflight']=preflight
+    audit=None
+    if has_module('theory'):
+        from theory import evaluate
+        audit,_=evaluate(cfg)
+        if name=='create' and preflight is not None:
+            audit['preflight']=preflight
     report=engine.run(cfg,out,dry=dry)
-    dump(out/'theory-review.json',audit)
+    if audit is not None:
+        dump(out/'theory-review.json',audit)
     if name=='sing':
         return dict(folder=str(out),notes=report['notes'],flags=report['review'],engine=cfg['engine'],reading_changes=cfg.get('reading_changes',[]),
                     preview=cfg.get('preview',False),source_issues=len(cfg.get('source_issues',[])))

@@ -1,10 +1,13 @@
 """MuseRelay CLI. Importing this module never starts a service."""
 import argparse
 import json
+from pathlib import Path
 import subprocess
 import sys
 from api import COMMANDS,call
 from project import dump,read_json
+
+HAS_STUDY=Path(__file__).with_name('study.py').is_file()
 
 def __getattr__(key):
     # Preserve 0.4 imports used by projects and regression tests.
@@ -18,6 +21,8 @@ def __getattr__(key):
 
 def main():
     if sys.argv[1:2]==['study']:
+        if not HAS_STUDY:
+            raise RuntimeError('study 仅在 MuseRelay 完全体（full）中提供')
         from study import main as study_main
         return study_main(sys.argv[2:])
     parser=argparse.ArgumentParser()
@@ -28,7 +33,8 @@ def main():
         for k in required+optional:
             action='append' if k in ('sample','lock') else 'store_true' if k=='dry_only' else 'store'
             cmd.add_argument('--'+k.replace('_','-'),action=action,required=k in required)
-    commands.add_parser('study',help='手动学习、实验与复验，详见 STUDY.md')
+    if HAS_STUDY:
+        commands.add_parser('study',help='手动学习、实验与复验，详见 STUDY.md')
     commands.add_parser('tools',help='显示工具参数')
     worker=commands.add_parser('worker',help='运行临时 JSONL 会话')
     worker.add_argument('--idle',type=int,default=90)

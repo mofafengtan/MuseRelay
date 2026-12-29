@@ -1,6 +1,25 @@
-# MuseRelay 0.8 调用与工程约定
+# MuseRelay 0.9.7 调用、版本分层与多宿主约定
 
-只安装一份 Skill。日常默认由 Agent 执行本地 CLI。无需启动服务、配置额外模型密钥或安装 MCP。所有入口只适用于可信本地工程和素材。外部宿主若以后开放远程调用，必须自行校验文件访问范围和调用权限。
+支持精简版（`lite`）与完全体（`full`）分开打包或并存安装；日常默认由 Agent 执行本地 CLI。无需启动服务、配置额外模型密钥或安装 MCP。所有入口只适用于可信本地工程和素材。外部宿主若以后开放远程调用，必须自行校验文件访问范围和调用权限。
+
+## 精简版与完全体
+
+- **Lite（精简版）**：保留核心编谱渲染、音 MAD / 采样与 UTAU 演唱、`extract`（含 Kim / Roformer 双专精）、`sf2-render`、`refine` / `music-lab`（含 `deoverlap`）、`style-*`、SQLite FTS5 `recall`/`learn`、`review`/`judge` 与原生核心；自动隐藏未安装的扩展命令，跳过 `theory-review.json` 钩子，使用精简 `SKILL.md`（来自仓库 `SKILL.lite.md`）。
+- **Full（完全体）**：在 Lite 基础上额外包含 `study` 实验编排、`ensemble` 多轨续写、`guide-vocal`/`voice-clone`（DiffSinger + Seed-VC）、`theory` 离线乐理卡片库与 `semantic` BGE 向量检索。
+- 两者共用 `format 1` 的 `score.json` 与 `v1.sqlite`，工程双向互通；运行 `python studio.py doctor` 可通过 `edition` 字段确认当前为 `lite` 或 `full`。
+
+## 多宿主安装路径
+
+`SKILL.md` 的 YAML frontmatter 同时包含 `name`、`description` 与 `whenToUse`，兼容以下四个宿主（统一通过 `release.py sync-install --host ...` 同步）：
+
+| 宿主 | `--host` 预设 | 默认技能目录 | 说明 |
+|---|---|---|---|
+| Antigravity | `antigravity` | `~/.agents/skills/<skill-name>` | 全局技能目录 |
+| Codex | `codex` | `~/.codex/skills/<skill-name>` | 全局技能目录 |
+| Qoder | `qoder` | `~/.qoder/skills/<skill-name>` | 支持自动触发与 `/<skill-name>` 手动调用；更新后 CLI 可用 `/skills reload` 刷新 |
+| DeepSeek Harness (`dsh`) | `dsh`（别名 `deepseek`、`deepseek-harness`） | `~/.dsh/skills/<skill-name>` | 支持渐进式按需加载（`whenToUse` + `ctx.skills.get`） |
+
+需要精简版与完全体在同一宿主并存时，可使用 `--edition lite --skill-name muserelay` 与 `--edition full --skill-name muserelay-full`，`release.py` 会自动把目标目录 `SKILL.md` 的 frontmatter `name:` 改写为对应目录名。
 
 ## 四个模块
 

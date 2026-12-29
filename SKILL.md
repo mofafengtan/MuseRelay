@@ -1,6 +1,7 @@
 ---
 name: muserelay
-description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把口语灵感、抽象听感或曲风做成原创音乐小样、用采样和 MIDI 做音 MAD 二创，从素材自动分离人声、中文语音识别与强制对齐、扒谱分词、自动建音色库、适配读音、导入 OpenUtau 经典音源，整篇歌词配唱、扒谱、调音，按听感反馈另存改版。适用于 MuseRelay、作曲编曲、采样调音和无听觉模型的本地音频检查。
+description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把口语灵感、抽象听感或曲风做成原创音乐小样、用采样和 MIDI 做音 MAD 二创，从素材自动分离人声、中文语音识别与强制对齐、扒谱分词、自动建音色库、适配读音、导入 OpenUtau 经典音源，整篇歌词配唱、扒谱、调音，按听感反馈另存改版（完全体 Full，含 DiffSinger 导唱、Seed-VC 换声、多轨续写、乐理卡片、BGE 语义检索与实验调度）。
+whenToUse: 当用户需要完整版 MuseRelay（含原创编谱、音 MAD 二创、分轨扒谱、SF2 渲染，以及 DiffSinger 导唱、Seed-VC 换声、HDemucs 多轨续写、乐理核查、BGE 混合检索或手动盲测实验）时使用。日常轻量制作可使用精简版（release.py --edition lite）。
 ---
 
 # MuseRelay 0.9.7 · 编谱主线
@@ -59,7 +60,7 @@ description: 检索音乐知识、作品风格与个人经验，用纯 Agent 把
 在本技能目录运行。若旁边有 local-python.txt，读出解释器路径，用它运行 studio.py doctor。否则用 uv run --frozen studio.py doctor，或在隔离环境安装 pyproject.toml 所列依赖。以下以 python 代称可用解释器，输入和输出传绝对路径，工程存用户工作区。每次选择新目录。
 
 1. 找已有工程和用户认可底版，先记原话、要保留的内容和本次假设。将抽象感觉落实到速度、调式、节奏、旋律走向、配器和留白。在 work/ 写出 score.json。可用 python studio.py create "夜里赶末班车 144 bpm" --out 草稿目录 得到八小节种子。种子只有两套基础编排，不能代替创作。按意图改写动机、节奏、和声与段落，使用 python studio.py render 乐谱文件 --out 新目录。
-2. 二创用 create "想法" --midi 主旋律.mid --backing 伴奏.wav --sample 字1.wav --sample 字2.wav --out 新目录。无伴奏可省略 backing，无 MIDI 可用种子或自行写谱。只有混音时先分析并自行扒单声部旋律，核对多个拍点，无法确定处标注。不要直接把混音当伴奏。采样须同目录、不同名、单发音 0.085 至 8 秒。长录音先在工作区切片。自动选样仅供起稿，逐句检查语义、重音、字序和角色，指定字序写入 lyrics。已安装 hachimi-otomad 时可借用其采样标注及连读流程。
+2. 二创用 create "想法" --midi 主旋律.mid --backing 伴奏.wav --sample 字1.wav --sample 字2.wav --out 新目录。无伴奏可省略 backing，无 MIDI 可用种子或自行写谱。已有准确 MIDI 需真实器乐渲染时可用 `sf2-render`。只有混音时先用双专精（如 roformer-inst）分轨；对有公开乐谱/MIDI 的已知曲目（尤其复杂合唱/管弦/老唱片）优先查原谱并按各乐段实测速度锚点对齐伴奏，不盲信 Praat 硬抠合唱。不要直接把混音当伴奏。做音 MAD / 鬼畜原味二创时，经典 UTAU 音色库仅作结构与旋律占位参考，正式成品优先使用手工切分并经 Bank.marks() 校验的原声单字切片；采样须同目录、不同名、单发音 0.085 至 8 秒，长录音先在工作区切片。按物理元音时长与原生基频派位（短元音只配八分快音不乱拆原谱四分音符，3–4 拍长拖腔交给超长原生元音，极高音专选高原生基频切片并微压融轨，原谱圆滑线用 turns 做单字转音）。PSOLA 采样引擎（Bank）无前音自动淡出，相邻连音不得直接 gap=0 硬顶，渲染前须用 music-lab deoverlap 扣除下一音辅音提前量 ahead_next 并加尾音微渐弱（约 24 ms / -4.5 dB），兼得无缝连读与零抢字撞车。自动选样仅供起稿，逐句检查语义、重音、字序和角色，指定字序写入 lyrics；交付前须过 qc.json（flags=0、零削波）、V-B 响度平衡（约 +0.5 至 +1.0 dB）、style-diff 与 judge 对照评审。已安装 hachimi-otomad 时可借用其采样标注及连读流程。
 3. 收到反馈时自行写 UTF-8 JSON 修改文件，例如 {"lead_db":-2,"room":0}。运行 python studio.py revise 底版目录/score.json 修改文件 --feedback "原话" --out 新目录。顶层字段整体替换，改局部音符时先复制整个对应数组。保留 history，区分全局偏好和单句例外。速度字段不会重排秒数，改速要同步缩放时值并核对外部伴奏。未确认的候选不视为认可。
 
 ## 社区方法与检查

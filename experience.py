@@ -130,13 +130,17 @@ def semantic_hits(query,db,result):
     try:
         from semantic import scores
         from knowledge import RULES
-        from theory import card,cards
+        try:
+            from theory import card,cards
+            theory_cards=cards()
+        except ImportError:
+            card=None;theory_cards={}
         hits=scores(query,db)
         public=sorted(((v,k) for k,v in hits.items() if not k.startswith('p:')),reverse=True)
         for i,(score,key) in enumerate(public[:2]):
             if score<0.62 and (i or score<0.57 or len(public)<2 or score-public[1][0]<0.07):break
             uid=key[2:]
-            if key.startswith('t:') and uid in cards():
+            if key.startswith('t:') and card is not None and uid in theory_cards:
                 items=result['theory']
                 entry=card(uid)
             elif key.startswith('g:') and uid in RULES:
@@ -152,8 +156,11 @@ def semantic_hits(query,db,result):
 
 def recall(query,project=None,private=True):
     result=dict(general=lookup(query),personal=[],technical=[],project=[],pending=[])
-    from theory import search
-    result['theory']=search(query)
+    try:
+        from theory import search
+        result['theory']=search(query)
+    except ImportError:
+        result['theory']=[]
     keys=terms(query)[:80]
     if not keys:return result
     if not private or not location().exists():

@@ -150,6 +150,52 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     release.package(repo, stage, out)
 
+    def test_lite_and_both_editions_packaging(self):
+        tracked = [
+            '.gitignore', 'AGENTS.md', 'SKILL.md', 'SKILL.lite.md', 'pyproject.toml', 'studio.py',
+            'api.py', 'sf2_render.py', 'study.py', 'study_provider.py', 'STUDY.md',
+            'theory.py', 'theory.json.gz', 'ensemble.py', 'guide_vocal.py', 'vocal_clone.py',
+            'semantic.py', 'notices/Kumi.md',
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / 'repo'
+            stage = root / 'stage'
+            out = root / 'out'
+            for rel in tracked:
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(f'---\nname: muserelay\ndescription: {rel}\n---\nbody {rel}\n', encoding='utf-8')
+            (repo / 'pyproject.toml').write_text('version = "9.9.9"\n', encoding='utf-8')
+            stage.mkdir()
+            for name in release.BINARIES:
+                (stage / name).write_bytes(f'bin:{name}'.encode())
+            release.write_sha256(stage)
+            for dst_name in release.TOOLCHAIN_NOTICES.values():
+                (stage / 'notices' / dst_name).parent.mkdir(exist_ok=True)
+                (stage / 'notices' / dst_name).write_text('notice')
+
+            with patch.object(release, '_run', side_effect=fake_git_run(tracked)):
+                res = release.package(repo, stage, out, edition='both')
+
+            self.assertEqual(res['full']['edition'], 'full')
+            self.assertEqual(res['lite']['edition'], 'lite')
+            with zipfile.ZipFile(res['full']['win_x64']['path']) as zf:
+                full_names = set(zf.namelist())
+                self.assertIn('MuseRelay/study.py', full_names)
+                self.assertIn('MuseRelay/theory.json.gz', full_names)
+                self.assertNotIn('MuseRelay/SKILL.lite.md', full_names)
+                self.assertIn('body SKILL.md', zf.read('MuseRelay/SKILL.md').decode('utf-8'))
+            with zipfile.ZipFile(res['lite']['win_x64']['path']) as zl:
+                lite_names = set(zl.namelist())
+                for excluded in ('study.py', 'study_provider.py', 'STUDY.md', 'theory.py', 'theory.json.gz', 'ensemble.py', 'guide_vocal.py', 'vocal_clone.py', 'semantic.py', 'SKILL.lite.md'):
+                    self.assertNotIn(f'MuseRelay/{excluded}', lite_names)
+                self.assertIn('MuseRelay/sf2_render.py', lite_names)
+                self.assertIn('body SKILL.lite.md', zl.read('MuseRelay/SKILL.md').decode('utf-8'))
+            with zipfile.ZipFile(res['lite']['source']['path']) as zls:
+                self.assertNotIn('MuseRelay/study.py', set(zls.namelist()))
+                self.assertIn('body SKILL.lite.md', zls.read('MuseRelay/SKILL.md').decode('utf-8'))
+
 
 class SyncInstallTests(unittest.TestCase):
     def test_preserves_local_configs_and_backs_up(self):
@@ -193,17 +239,128 @@ class SyncInstallTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.sync_install(repo, repo)
 
-    def test_host_target_resolution_for_antigravity_and_codex(self):
+    def test_host_target_resolution_for_all_hosts_and_custom_skill_name(self):
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
             ag = release.resolve_install_targets(host='antigravity', home=home)
             cx = release.resolve_install_targets(host='codex', home=home)
-            both = release.resolve_install_targets(host='all', home=home)
+            qd = release.resolve_install_targets(host='qoder', home=home)
+            ds = release.resolve_install_targets(host='dsh', home=home)
+            ds_alias1 = release.resolve_install_targets(host='deepseek', home=home)
+            ds_alias2 = release.resolve_install_targets(host='deepseek-harness', home=home)
+            every = release.resolve_install_targets(host='all', home=home)
             self.assertEqual(ag, [(home / '.agents' / 'skills' / 'muserelay').resolve()])
             self.assertEqual(cx, [(home / '.codex' / 'skills' / 'muserelay').resolve()])
-            self.assertEqual(both, ag + cx)
+            self.assertEqual(qd, [(home / '.qoder' / 'skills' / 'muserelay').resolve()])
+            self.assertEqual(ds, [(home / '.dsh' / 'skills' / 'muserelay').resolve()])
+            self.assertEqual(ds_alias1, ds)
+            self.assertEqual(ds_alias2, ds)
+            self.assertEqual(every, ag + cx + qd + ds)
+            full_qd = release.resolve_install_targets(host='qoder', home=home, skill_name='muserelay-full')
+            self.assertEqual(full_qd, [(home / '.qoder' / 'skills' / 'muserelay-full').resolve()])
             with self.assertRaises(ValueError):
                 release.resolve_install_targets(home=home)
+            with self.assertRaises(ValueError):
+                release.resolve_install_targets(host='qoder', home=home, skill_name='../escape')
+
+    def test_sync_lite_prunes_full_only_rewrites_frontmatter_and_seeds_python(self):
+        tracked = ['.gitignore', 'SKILL.md', 'SKILL.lite.md', 'pyproject.toml', 'studio.py', 'study.py', 'theory.py']
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / 'repo'
+            target = root / 'qoder-skill'
+            backup = root / 'backup'
+            py_ptr = root / 'seed-python.txt'
+            py_ptr.write_text('C:/seeded/python.exe\n', encoding='utf-8')
+            for rel in tracked:
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(f'---\nname: muserelay\ndescription: {rel}\nwhenToUse: test\n---\nbody {rel}\n', encoding='utf-8')
+            for name in release.BINARIES:
+                (repo / name).write_bytes(f'bin:{name}'.encode())
+            target.mkdir()
+            (target / 'study.py').write_text('old study', encoding='utf-8')
+            (target / 'theory.py').write_text('old theory', encoding='utf-8')
+            (target / 'user-notes.txt').write_text('keep', encoding='utf-8')
+            for dst_name in release.TOOLCHAIN_NOTICES.values():
+                (target / 'notices' / dst_name).parent.mkdir(exist_ok=True)
+                (target / 'notices' / dst_name).write_text('notice')
+
+            with patch.object(release, '_run', side_effect=fake_git_run(tracked)):
+                res = release.sync_install(
+                    target, repo, backup=backup, edition='lite', skill_name='muserelay-lite', python_pointer=py_ptr
+                )
+
+            self.assertEqual(res['edition'], 'lite')
+            self.assertEqual(sorted(res['removed']), ['study.py', 'theory.py'])
+            self.assertFalse((target / 'study.py').exists())
+            self.assertFalse((target / 'theory.py').exists())
+            self.assertEqual((backup / 'study.py').read_text(encoding='utf-8'), 'old study')
+            self.assertEqual((target / 'user-notes.txt').read_text(encoding='utf-8'), 'keep')
+            self.assertEqual((target / 'local-python.txt').read_text(encoding='utf-8'), 'C:/seeded/python.exe\n')
+            skill_text = (target / 'SKILL.md').read_text(encoding='utf-8')
+            self.assertIn('name: muserelay-lite', skill_text)
+            self.assertIn('body SKILL.lite.md', skill_text)
+            self.assertEqual(release.verify_dir(target)['edition'], 'lite')
+
+            # Existing local-python.txt must never be overwritten on subsequent sync.
+            (target / 'local-python.txt').write_text('C:/custom/python.exe\n', encoding='utf-8')
+            with patch.object(release, '_run', side_effect=fake_git_run(tracked)):
+                release.sync_install(target, repo, edition='lite', skill_name='muserelay-lite', python_pointer=py_ptr)
+            self.assertEqual((target / 'local-python.txt').read_text(encoding='utf-8'), 'C:/custom/python.exe\n')
+
+    def test_lite_runtime_smoke_isolation(self):
+        """A real Lite copy of MuseRelay runs core commands with zero full-only modules."""
+        import json
+        import sys
+        repo = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lite_dir = root / 'muserelay-lite'
+            work_dir = root / 'work'
+            for dst_name in release.TOOLCHAIN_NOTICES.values():
+                p = lite_dir / 'notices' / dst_name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('notice', encoding='utf-8')
+            # Gather current workspace files (including untracked files before commit)
+            all_files = []
+            for p in sorted(repo.rglob('*')):
+                if not p.is_file():
+                    continue
+                if any(part in ('.git', '__pycache__', 'dist') for part in p.parts):
+                    continue
+                rel = p.relative_to(repo).as_posix()
+                if rel in release.BINARIES or rel.endswith(('.lib', '.pdb')) or rel.startswith('local-'):
+                    continue
+                all_files.append(rel)
+            with patch.object(release, '_run', side_effect=fake_git_run(all_files)):
+                release.sync_install(lite_dir, repo, edition='lite', skill_name='muserelay')
+
+            self.assertEqual(release.verify_dir(lite_dir)['edition'], 'lite')
+            for full_mod in ('study.py', 'theory.py', 'theory.json.gz', 'ensemble.py', 'guide_vocal.py', 'vocal_clone.py', 'semantic.py'):
+                self.assertFalse((lite_dir / full_mod).exists(), full_mod)
+
+            cli = str(lite_dir / 'studio.py')
+            doc = json.loads(subprocess.check_output([sys.executable, cli, 'doctor'], cwd=str(lite_dir), text=True, encoding='utf-8'))
+            self.assertEqual(doc['edition'], 'lite')
+
+            tools = {t['name'] for t in json.loads(subprocess.check_output([sys.executable, cli, 'tools'], cwd=str(lite_dir), text=True, encoding='utf-8'))}
+            for absent in ('theory', 'guide-vocal', 'voice-clone', 'parts-prepare', 'parts-render'):
+                self.assertNotIn(absent, tools)
+            for present in ('create', 'render', 'revise', 'sf2-render', 'extract', 'refine', 'music-lab', 'recall', 'review', 'judge'):
+                self.assertIn(present, tools)
+
+            rec = json.loads(subprocess.check_output([sys.executable, cli, 'recall', '摇摆'], cwd=str(lite_dir), text=True, encoding='utf-8'))
+            self.assertEqual(rec['theory'], [])
+
+            out_dir = work_dir / 'take1'
+            created = json.loads(subprocess.check_output([sys.executable, cli, 'create', '轻快 120 bpm', '--out', str(out_dir), '--dry-only'], cwd=str(lite_dir), text=True, encoding='utf-8'))
+            self.assertTrue((out_dir / 'score.json').is_file())
+            self.assertFalse((out_dir / 'theory-review.json').exists())
+            self.assertIn('lead', created)
+
+            bad = subprocess.run([sys.executable, cli, 'study'], cwd=str(lite_dir), capture_output=True, text=True, encoding='utf-8')
+            self.assertNotEqual(bad.returncode, 0)
 
 
 if __name__ == '__main__':
