@@ -16,3 +16,4 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `phonk-ultrafunk` | Phonk / Ultrafunk 哈基米工作流 | `verified` | Phonk、Ultrafunk、巴西放克、多 Drop、重鼓点、高速切分哈基米二创 | [phonk-ultrafunk.md](phonk-ultrafunk.md) |
 | `orchestral-touhou` | 纯器乐东方 / 管弦哈基米工作流 | `verified` | 纯器乐、无原唱伴奏、东方 Project、管弦乐、钢琴/弦乐 Solo、慢速序奏与转调终潮 | [orchestral-touhou.md](orchestral-touhou.md) |
+| `no-audio-transcription` | 无原生听觉扒谱填词工作流 | `experimental` | 模型没有原生音频输入、参考曲目为纯器乐且无现成谱面：多音转录模型取谱、网格拟合、手工定稿旋律、导音轨核对、逐音节音高校验 | [no-audio-transcription.md](no-audio-transcription.md) |

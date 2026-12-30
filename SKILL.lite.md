@@ -14,7 +14,7 @@ whenToUse: 当用户需要用口语灵感创作原创小样、做音 MAD/鬼畜�
 
 ## 按需阅读
 
-- **流派与场景工作流模块（可热插拔、按需装载）**：读 [工作流索引](workflows/INDEX.md)，或运行 `python studio.py workflow list` / `match --query "曲风或场景"` / `show --name <id>`（支持 `--dir` 或 `MUSERELAY_WORKFLOWS_DIR` 挂载外部目录；只装载当前任务匹配的单个模块，不一次性全读）。
+- **流派与场景工作流模块（可热插拔、按需装载）**：读 [工作流索引](workflows/INDEX.md)，或运行 `python studio.py workflow list` / `match --query "曲风或场景"` / `show --name <id>`（支持 `--dir` 或 `MUSERELAY_WORKFLOWS_DIR` 挂载外部目录；只装载当前任务匹配的单个模块，不一次性全读）。模型没有原生音频输入且参考曲目是无谱面的纯器乐时，装载 `no-audio-transcription`。
 - **局部修订、电平校准、连读防抢字与对照判决**：读 [修订与验收](REFINE.md)（`refine`、`music-lab` 含 `deoverlap`、`preview-revise`、`judge`）。
 - **本地经验库与风格对比**：读 [知识库与案例](KNOWLEDGE.md)（`recall`、`learn`、`forget-case`、`style-*`，精简版使用零依赖 SQLite FTS5）。
 - **人声分离、中文识别对齐与扒谱**：读 [本地音频导入](EXTRACT.md)（`extract`，支持 Kim DirectML / Roformer 双专精 / Zipformer / GAME）。

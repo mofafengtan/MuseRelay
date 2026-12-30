@@ -27,6 +27,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(res2['matches'])
         self.assertEqual(res2['matches'][0]['id'], 'phonk-ultrafunk')
 
+    def test_no_audio_transcription_routes_when_model_cannot_listen(self):
+        listed = call('workflow', {'action': 'list'})
+        by_id = {w['id']: w for w in listed['workflows']}
+        self.assertEqual(by_id['no-audio-transcription']['status'], 'experimental')
+        res = call('workflow', {'action': 'match', 'query': '我不能听音频 钢琴曲 扒谱 做哈基米'})
+        self.assertEqual(res['matches'][0]['id'], 'no-audio-transcription')
+        detail = call('workflow', {'action': 'show', 'name': 'no-audio-transcription'})
+        self.assertIn('导音叠轨', detail['content'])
+        self.assertIn('未做原生听觉验收', detail['content'])
+
     def test_external_dir_adds_and_overrides(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)

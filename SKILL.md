@@ -16,7 +16,7 @@ whenToUse: 当用户需要完整版 MuseRelay（含原创编谱、音 MAD 二创
 
 ## 工作流模块（按需装载）
 
-流派与场景固化工作流已与本体解耦，存放于 [workflows/INDEX.md](workflows/INDEX.md)。遇到特定曲风或制作场景（如 Phonk/Ultrafunk、纯器乐东方/管弦等）时，先用 `python studio.py workflow match --query "任务描述"` 或 `list` 发现，再用 `show --name <id>` 按需装载单个匹配模块（支持 `--dir` 或 `MUSERELAY_WORKFLOWS_DIR` 自由替换或外挂），不要在普通任务中一次性加载全部工作流。
+流派与场景固化工作流已与本体解耦，存放于 [workflows/INDEX.md](workflows/INDEX.md)。遇到特定曲风或制作场景（如 Phonk/Ultrafunk、纯器乐东方/管弦等）时，先用 `python studio.py workflow match --query "任务描述"` 或 `list` 发现，再用 `show --name <id>` 按需装载单个匹配模块（支持 `--dir` 或 `MUSERELAY_WORKFLOWS_DIR` 自由替换或外挂），不要在普通任务中一次性加载全部工作流。模型没有原生音频输入且参考曲目是无谱面的纯器乐时，装载 `no-audio-transcription`。
 
 ## 手动学习与独立实验
 
