@@ -88,7 +88,9 @@ class CPUInference(unittest.TestCase):
             return struct.pack('<IIIH6B12x',32,0,idx,group,idx,core,0,0,level,flags)
         fast=cpu(0,0)+cpu(1,0)+cpu(2,2)+cpu(3,2)
         data=fast+cpu(4,4,0)+cpu(5,5,flags=2)+cpu(6,6,flags=1)
-        self.assertEqual(_fast_cores(data,127),(0,2))
+        self.assertEqual(_fast_cores(data,127),(0,2,6))
+        self.assertEqual(_fast_cores(cpu(0,0,flags=1)+cpu(1,0)+cpu(2,1,0),7),(1,))
+        self.assertEqual(_fast_cores(data,32),())
         self.assertEqual(_fast_cores(data,2),(1,))
         for unsupported in (fast,data[:-1],data+cpu(0,0,group=1),bytes(32)):
             self.assertEqual(_fast_cores(unsupported,127),())
@@ -178,3 +180,35 @@ class CPUInference(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 extract(dict(req,melody='game'),root/'fail')
             self.assertFalse((root/'fail').exists())
+
+    def test_kim_pipeline_exact(self):
+        import inference
+        from concurrent.futures import ThreadPoolExecutor
+        class Model:
+            def __init__(self):self.count=0
+            def run(self,_,inputs):
+                z=inputs['input']
+                assert z.shape==(1,4,3072,256) and z.flags.c_contiguous
+                assert not z[:,:,:3].any()
+                self.count+=1
+                return [z*np.float32(self.count*.2)]
+        x=np.random.default_rng(42).normal(size=(130007,2)).astype('f')
+        serial=Model()
+        reference=inference._separate(x,serial)
+        parallel=Model()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            actual=inference._separate(x,parallel,pool)
+        self.assertEqual(serial.count,3)
+        self.assertEqual(serial.count,parallel.count)
+        for a,b in zip(reference,actual):
+            self.assertTrue(a.tobytes()==b.tobytes())
+
+    def test_pipeline_raises_inference_error(self):
+        import inference
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import Mock
+        model=Mock()
+        model.run.side_effect=RuntimeError('model failed')
+        with ThreadPoolExecutor(max_workers=1) as pool,self.assertRaisesRegex(RuntimeError,'model failed'):
+            inference._separate(np.zeros((128,2),'f'),model,pool)
+        model.run.assert_called_once()

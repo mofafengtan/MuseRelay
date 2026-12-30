@@ -23,12 +23,18 @@ def _fast_cores(data, allowed):
             group,idx,core,_,_,level,flags=struct.unpack_from('<H6B',data,pos+12)
             if group:return ()
             levels.add(level)
-            if allowed & (1<<idx) and not flags & 3:
-                cores.setdefault((level,core),idx)
+            # Parked is transient. Prefer an awake sibling, but do not
+            # permanently drop a whole performance core on an idle launch.
+            if allowed & (1<<idx) and not flags & 2:
+                key=(level,core)
+                candidate=(flags & 1,idx)
+                if key not in cores or candidate<cores[key]:
+                    cores[key]=candidate
         pos+=size
     if len(levels)<2:return ()
     top=max(levels)
-    return tuple(idx for (level,_),idx in cores.items() if level==top)
+    return tuple(idx for parked,idx in sorted(
+        choice for (level,_),choice in cores.items() if level==top))
 
 def _performance_cpus():
     if os.name!='nt':return ()
@@ -80,17 +86,16 @@ def separate(x,model=None):
             # Only this temporary thread is pinned. Never change host affinity.
             import ctypes as ct
             from concurrent.futures import ThreadPoolExecutor
-            def run():
+            def pin_caller():
                 pin=ct.WinDLL('kernel32').SetThreadAffinityMask
                 pin.argtypes=[ct.c_void_p,ct.c_size_t]
                 pin.restype=ct.c_size_t
                 pin(ct.c_void_p(-2),1<<cpus[0])
-                return _separate(x,model)
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                return pool.submit(run).result()
+            with ThreadPoolExecutor(max_workers=1,initializer=pin_caller) as pool:
+                return _separate(x,model,pool)
     return _separate(x,model)
 
-def _separate(x,model):
+def _separate(x,model,pool=None):
     size=7680
     hop=1024
     length=255*hop
@@ -101,16 +106,21 @@ def _separate(x,model):
     weight=np.maximum(.0001,signal.windows.hann(width)).astype('f')
     voice=np.zeros_like(x)
     norm=np.zeros(len(x),dtype='f')
-    for start in range(-stride,len(x),stride):
+    def prepare(start):
         left=max(0,start-edge);right=min(len(x),start-edge+length)
         chunk=np.zeros((2,length),dtype='f')
         offset=left-start+edge
         chunk[:,offset:offset+right-left]=x[left:right].T
         spec=signal.stft(chunk,fs=SR,window=window,nperseg=size,noverlap=size-hop,
                          boundary='even',padded=False)[2]*window.sum()
-        ins=np.stack([spec.real,spec.imag],axis=1).reshape(1,4,-1,256)[:,:,:3072].copy()
+        ins=np.empty((1,4,3072,256),dtype='f')
+        ins[:,0::2]=spec[:,:3072].real
+        ins[:,1::2]=spec[:,:3072].imag
         ins[:,:,:3]=0
-        pred=model.run(None,{'input':ins})[0].reshape(2,2,3072,256)
+        return spec,ins
+
+    def finish(start,spec,output):
+        pred=output[0].reshape(2,2,3072,256)
         spec.fill(0)
         spec[:,:3072]=(pred[:,0]+1j*pred[:,1])/window.sum()
         y=signal.istft(spec,fs=SR,window=window,nperseg=size,noverlap=size-hop)[1].T
@@ -118,6 +128,26 @@ def _separate(x,model):
         i=a-start;j=b-start
         voice[a:b]+=y[edge+i:edge+j]*weight[i:j,None]
         norm[a:b]+=weight[i:j]
+    starts=range(-stride,len(x),stride)
+    if pool is None:
+        for start in starts:
+            spec,ins=prepare(start)
+            finish(start,spec,model.run(None,{'input':ins}))
+    else:
+        # One inference at a time. Overlap it with the previous inverse FFT
+        # and the next forward FFT, keeping overlap-add in exact time order.
+        it=iter(starts)
+        pos=next(it)
+        buf,ins=prepare(pos)
+        pending=pool.submit(model.run,None,{'input':ins})
+        for start in it:
+            spec,ins=prepare(start)
+            result=pending.result()
+            pending=pool.submit(model.run,None,{'input':ins})
+            finish(pos,buf,result)
+            del result
+            pos,buf=start,spec
+        finish(pos,buf,pending.result())
     voice*=1.009/norm[:,None]
     if not np.isfinite(voice).all():raise ValueError('分离结果无效')
     return voice,x-voice
