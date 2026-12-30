@@ -73,7 +73,7 @@ def extract(req,out):
     return result
 
 def process(r,folder):
-    from inference import separate,game
+    from inference import game,parallel_analysis
     mode=r.get('mode','mix')
     if mode not in ('mix','solo','speech'):raise ValueError('mode: mix / solo / speech')
     audio=Path(r['audio']).resolve(strict=True)
@@ -93,9 +93,19 @@ def process(r,folder):
     mono=vocal.mean(axis=1)
     words=tokens(r.get('lyrics',''))
     anchors=[]
+    melody_job=None
     if r.get('recognize',True):
         from alignment import emissions,decode_ctc,align
-        logp=emissions(mono)
+        if (mode!='speech' and r.get('melody','auto') in ('auto','game')
+                and parallel_analysis(len(mono))):
+            # Independent sessions read the same immutable mono track.
+            # Retrieve the result below so auto still tolerates a missing GAME.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                melody_job=pool.submit(game,mono,r.get('language','zh'))
+                logp=emissions(mono)
+        else:
+            logp=emissions(mono)
         text=decode_ctc(logp)
         report['recognized']=text
         if not words and text and '�' not in text:words=tokens(text)
@@ -118,7 +128,7 @@ def process(r,folder):
                 if method=='praat':raise
         if method!='praat':
             try:
-                notes=game(mono,r.get('language','zh'))
+                notes=melody_job.result() if melody_job else game(mono,r.get('language','zh'))
                 if notes:candidates['game']=notes
             except (ImportError,FileNotFoundError):
                 if method=='game':raise

@@ -9,17 +9,88 @@ def root():
     default=Path(os.getenv('LOCALAPPDATA') or Path.home()/'.local/share')/'MuseRelay/models/v07'
     return Path(os.getenv('MUSERELAY_MODELS') or default)
 
-def session(path):
+def _fast_cores(data, allowed):
+    """One available logical CPU per performance core on hybrid group 0."""
+    import struct
+    pos=0
+    cores={}
+    levels=set()
+    while pos<len(data):
+        if len(data)-pos<8:return ()
+        size,kind=struct.unpack_from('<II',data,pos)
+        if size<8 or pos+size>len(data):return ()
+        if kind==0 and size>=20:
+            group,idx,core,_,_,level,flags=struct.unpack_from('<H6B',data,pos+12)
+            if group:return ()
+            levels.add(level)
+            if allowed & (1<<idx) and not flags & 3:
+                cores.setdefault((level,core),idx)
+        pos+=size
+    if len(levels)<2:return ()
+    top=max(levels)
+    return tuple(idx for (level,_),idx in cores.items() if level==top)
+
+def _performance_cpus():
+    if os.name!='nt':return ()
+    import ctypes as ct
+    try:
+        kernel=ct.WinDLL('kernel32')
+        query=kernel.GetSystemCpuSetInformation
+        n=ct.c_uint()
+        query(None,0,ct.byref(n),None,0)
+        if not 0<n.value<=1048576:return ()
+        buf=ct.create_string_buffer(n.value)
+        if not query(buf,n,ct.byref(n),None,0):return ()
+        mask,system=ct.c_size_t(),ct.c_size_t()
+        if not kernel.GetProcessAffinityMask(ct.c_void_p(-1),ct.byref(mask),ct.byref(system)):return ()
+        return _fast_cores(buf.raw[:n.value],mask.value)
+    except (AttributeError,OSError):
+        return ()
+
+def _legacy():
+    return os.getenv('MUSERELAY_CPU_PROFILE')=='legacy'
+
+def parallel_analysis(frames):
+    available=getattr(os,'process_cpu_count',os.cpu_count)() or 1
+    return not _legacy() and frames>=20*SR and available>=8
+
+def session(path,*,cpus=()):
     if not path.is_file():raise FileNotFoundError('缺少本地模型 '+str(path))
     import onnxruntime as ort
     opt=ort.SessionOptions()
     opt.intra_op_num_threads=min(os.cpu_count() or 1,4)
     opt.log_severity_level=3
-    opt.enable_cpu_mem_arena=False
+    opt.enable_cpu_mem_arena=not _legacy()
+    if opt.enable_cpu_mem_arena:
+        # Avoid a second large allocation plan after Kim's first window.
+        opt.enable_mem_pattern=False
+        if cpus:
+            opt.intra_op_num_threads=len(cpus)
+            # ORT worker IDs are one-based. The caller runs on cpus[0].
+            opt.add_session_config_entry('session.intra_op_thread_affinities',
+                                         ';'.join(str(i+1) for i in cpus[1:]))
     return ort.InferenceSession(str(path),opt,providers=['CPUExecutionProvider'])
 
 def separate(x,model=None):
-    if model is None:model=session(root()/'Kim_Vocal_2.onnx')
+    if model is None:
+        cpus=() if _legacy() else _performance_cpus()[:6]
+        if len(cpus)<4:cpus=()
+        model=session(root()/'Kim_Vocal_2.onnx',cpus=cpus)
+        if cpus:
+            # Only this temporary thread is pinned. Never change host affinity.
+            import ctypes as ct
+            from concurrent.futures import ThreadPoolExecutor
+            def run():
+                pin=ct.WinDLL('kernel32').SetThreadAffinityMask
+                pin.argtypes=[ct.c_void_p,ct.c_size_t]
+                pin.restype=ct.c_size_t
+                pin(ct.c_void_p(-2),1<<cpus[0])
+                return _separate(x,model)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(run).result()
+    return _separate(x,model)
+
+def _separate(x,model):
     size=7680
     hop=1024
     length=255*hop

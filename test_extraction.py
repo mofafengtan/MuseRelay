@@ -79,3 +79,102 @@ class ImportAudio(unittest.TestCase):
         x=np.zeros((1024,2),'f')
         with self.assertRaises(ValueError):split(x,'auto','unknown')
         with self.assertRaises(ValueError):split(x,'bad','kim')
+
+class CPUInference(unittest.TestCase):
+    def test_hybrid_core_selection(self):
+        from inference import _fast_cores
+        import struct
+        def cpu(idx,core,level=1,flags=0,group=0):
+            return struct.pack('<IIIH6B12x',32,0,idx,group,idx,core,0,0,level,flags)
+        fast=cpu(0,0)+cpu(1,0)+cpu(2,2)+cpu(3,2)
+        data=fast+cpu(4,4,0)+cpu(5,5,flags=2)+cpu(6,6,flags=1)
+        self.assertEqual(_fast_cores(data,127),(0,2))
+        self.assertEqual(_fast_cores(data,2),(1,))
+        for unsupported in (fast,data[:-1],data+cpu(0,0,group=1),bytes(32)):
+            self.assertEqual(_fast_cores(unsupported,127),())
+
+    def test_ort_cpu_options(self):
+        import inference,os
+        from unittest.mock import MagicMock
+        ort=MagicMock()
+        with patch.dict(sys.modules,onnxruntime=ort),patch.dict(os.environ,MUSERELAY_CPU_PROFILE='auto'):
+            inference.session(Path(__file__),cpus=(0,2,4,6,8,10))
+            opt=ort.SessionOptions.return_value
+            self.assertTrue(opt.enable_cpu_mem_arena)
+            self.assertFalse(opt.enable_mem_pattern)
+            self.assertEqual(opt.intra_op_num_threads,6)
+            opt.add_session_config_entry.assert_called_once_with(
+                'session.intra_op_thread_affinities','3;5;7;9;11')
+            self.assertEqual(ort.InferenceSession.call_args.kwargs['providers'],['CPUExecutionProvider'])
+            os.environ['MUSERELAY_CPU_PROFILE']='legacy'
+            ort.SessionOptions.return_value=MagicMock()
+            inference.session(Path(__file__))
+            opt=ort.SessionOptions.return_value
+            self.assertFalse(opt.enable_cpu_mem_arena)
+            self.assertLessEqual(opt.intra_op_num_threads,4)
+            opt.add_session_config_entry.assert_not_called()
+
+    def test_external_model_bypasses_tuning(self):
+        import inference
+        with patch('inference._performance_cpus',side_effect=AssertionError),patch('inference._separate') as call:
+            model=object()
+            inference.separate(None,model)
+            call.assert_called_once_with(None,model)
+
+    def test_small_hybrid_and_legacy_fallback(self):
+        import inference,os
+        with patch('inference._performance_cpus',return_value=(0,2)) as detect,patch(
+                'inference.session') as session,patch('inference._separate'),patch.dict(
+                os.environ,MUSERELAY_CPU_PROFILE='auto'):
+            inference.separate(None)
+            self.assertEqual(session.call_args.kwargs['cpus'],())
+            os.environ['MUSERELAY_CPU_PROFILE']='legacy'
+            inference.separate(None)
+            self.assertEqual(session.call_args.kwargs['cpus'],())
+            detect.assert_called_once()
+
+    def test_analysis_budget(self):
+        import os,inference
+        with patch.dict(os.environ,MUSERELAY_CPU_PROFILE='auto'),patch(
+                'os.process_cpu_count',return_value=8,create=True) as count:
+            self.assertFalse(inference.parallel_analysis(SR*19))
+            self.assertTrue(inference.parallel_analysis(SR*20))
+            count.return_value=4
+            self.assertFalse(inference.parallel_analysis(SR*30))
+            count.return_value=20
+            os.environ['MUSERELAY_CPU_PROFILE']='legacy'
+            self.assertFalse(inference.parallel_analysis(SR*30))
+
+    def test_concurrent_game_and_asr(self):
+        from threading import Barrier
+        rendezvous=Barrier(2,timeout=5)
+        def game(x,lang):
+            rendezvous.wait()
+            return [[.1,60,.4,1]]
+        def asr(x):
+            rendezvous.wait()
+        with tempfile.TemporaryDirectory() as tmp,patch(
+                'inference.parallel_analysis',return_value=True),patch('inference.game',side_effect=game),patch(
+                'alignment.emissions',side_effect=asr),patch('alignment.decode_ctc',return_value=''),patch(
+                'extraction.evidence',return_value=1):
+            root=Path(tmp)
+            wavfile.write(root/'s.wav',SR,np.ones(SR,'f')*.1)
+            report=extract(dict(audio=root/'s.wav',mode='solo',melody='game'),root/'out')
+            self.assertEqual(report['melody'],'game')
+            self.assertEqual(report['notes'],1)
+
+    def test_game_missing_in_parallel(self):
+        with tempfile.TemporaryDirectory() as tmp,patch(
+                'inference.parallel_analysis',return_value=True),patch(
+                'inference.game',side_effect=FileNotFoundError),patch(
+                'alignment.emissions',return_value=None),patch('alignment.decode_ctc',return_value=''),patch(
+                'extraction.transcribe',return_value=[[0,60,.4,1]]),patch('extraction.evidence',return_value=1):
+            root=Path(tmp)
+            wavfile.write(root/'s.wav',SR,np.ones(SR,'f')*.1)
+            req=dict(audio=root/'s.wav',mode='solo')
+            report=extract(req,root/'out')
+            self.assertEqual(report['melody'],'praat')
+            self.assertIn('game_unavailable',report['flags'])
+            with self.assertRaises(FileNotFoundError):
+                extract(dict(req,melody='game'),root/'fail')
+            self.assertFalse((root/'fail').exists())
