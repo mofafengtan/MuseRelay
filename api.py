@@ -43,6 +43,7 @@ _ALL_COMMANDS={
     'extract': ('音频分离、识别、对齐与扒谱流水线',('request',),('out',),()),
     'voice-build': ('从文件、素材目录或经典 ZIP 建立音源索引',('source',),('out',),('reference',)),
     'guide': ('查询本地音乐规则',('request',),(),()),
+    'workflow': ('按需发现、匹配或装载解耦工作流模块（list / match / show）',('action',),(),('name','query','dir')),
     'doctor': ('检查音频运行环境',(),(),()),
     'create': ('根据想法、MIDI 或采样生成工程',('idea',),('out',),('midi','sample','backing','words','dry_only')),
     'sing': ('读取歌声请求并渲染',('request',),('out',),('dry_only',)),
@@ -142,6 +143,9 @@ def call(name,arguments):
     if name=='guide':
         from knowledge import lookup
         return lookup(a['request'])
+    if name=='workflow':
+        from workflows import dispatch as workflow_dispatch
+        return workflow_dispatch(a['action'],name=a.get('name'),query=a.get('query'),extra_dir=a.get('dir'))
     if name=='review':
         from evaluation import review
         folder=Path(a['folder'])
