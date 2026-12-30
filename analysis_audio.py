@@ -6,7 +6,10 @@ from voice import SR
 def inspect_audio(x):
     if not np.isfinite(x).all() or not len(x):
         raise ValueError('无有效音频')
-    mono=x.mean(axis=1) if x.ndim==2 else x
+    if x.ndim==2 and x.shape[1]==2 and x.dtype in (np.float32,np.float64):
+        mono=(x[:,0]+x[:,1])*.5
+    else:
+        mono=x.mean(axis=1) if x.ndim==2 else x
     def level(y):
         return round(float(20*np.log10(max(1e-10,float(y)))),2)
     hop=SR//10

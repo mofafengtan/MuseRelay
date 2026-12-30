@@ -48,12 +48,54 @@ API void mr_hann(double* v,int n){
 }
 #endif
 
+#if defined(MR_DLL) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#include <immintrin.h>
+#define MR_SIMD __attribute__((target("avx2")))
+#include <cpuid.h>
+__attribute__((target("xsave"))) static bool has_ymm(){return (_xgetbv(0)&6)==6;}
+API int mr_avx2(){
+    unsigned a,b,c,d;
+    if(!__get_cpuid(1,&a,&b,&c,&d) || !(c&bit_OSXSAVE) || !(c&bit_AVX) || !has_ymm())return 0;
+    return __get_cpuid_count(7,0,&a,&b,&c,&d) && (b&bit_AVX2);
+}
+
+MR_SIMD static inline __m256d lookup4(const double* q,int count,__m256d pos){
+    auto end=_mm256_set1_pd(count-1);
+    auto x=_mm256_min_pd(end,_mm256_max_pd(_mm256_setzero_pd(),pos));
+    auto j=_mm256_cvttpd_epi32(x);
+    auto k=_mm_min_epi32(_mm_add_epi32(j,_mm_set1_epi32(1)),_mm_set1_epi32(count-1));
+    auto lo=_mm256_i32gather_pd(q,j,8),hi=_mm256_i32gather_pd(q,k,8);
+    auto v=lo+(hi-lo)*(x-_mm256_cvtepi32_pd(j));
+    return _mm256_blendv_pd(v,lo,_mm256_or_pd(_mm256_cmp_pd(x,end,_CMP_EQ_OQ),
+                                               _mm256_cmp_pd(x,_mm256_setzero_pd(),_CMP_EQ_OQ)));
+}
+
+// Vector lanes cover separate frames. Accumulate pulses in their original order.
+MR_SIMD static int mix4(const double* q,int count,const double* r,double* y,double* w,
+                        const double* win,int a,int b){
+    int i=a;
+    auto blend=_mm256_set1_pd(r[6]),inv=_mm256_set1_pd(1-r[6]);
+    for(;i+3<=b;i+=4){
+        auto off=_mm256_setr_pd(i,i+1,i+2,i+3)-_mm256_set1_pd(r[0]);
+        auto l=lookup4(q,count,_mm256_set1_pd(r[2])+off*_mm256_set1_pd(r[4]));
+        auto h=lookup4(q,count,_mm256_set1_pd(r[3])+off*_mm256_set1_pd(r[5]));
+        auto v=_mm256_loadu_pd(win+(i-a));
+        _mm256_storeu_pd(y+i,_mm256_loadu_pd(y+i)+v*(inv*l+blend*h));
+        _mm256_storeu_pd(w+i,_mm256_loadu_pd(w+i)+v);
+    }
+    return i;
+}
+#endif
+
 // Columns: center, half width, mark A/B, stretch A/B and phase blend.
 API int mr_grains(const double* q,int count,const double* rows,int pulses,
                   double* y,int frames,double* w,const double* window_table,const int* offsets){
     if(!q||!rows||!y||!w||count<2||pulses<1||frames<1||frames>44100*65)return 1;
     memset(y,0,sizeof(double)*frames);
     memset(w,0,sizeof(double)*frames);
+#ifdef MR_SIMD
+    bool simd=window_table && mr_avx2();
+#endif
     int64_t work=0;
     for(int p=0;p<pulses;p++){
         const double* r=rows+p*7;
@@ -66,7 +108,11 @@ API int mr_grains(const double* q,int count,const double* rows,int pulses,
         if(b<a)continue;
         work+=b-a+1;
         if(work>frames*32LL+100000)return 4;
-        for(int i=a;i<=b;i++){
+        int i=a;
+#ifdef MR_SIMD
+        if(simd)i=mix4(q,count,r,y,w,window_table+offsets[p],a,b);
+#endif
+        for(;i<=b;i++){
             double off=i-center;
             double window=window_table ? window_table[offsets[p]+i-a] : .5+.5*cos(3.141592653589793*(off/width));
             double l=interp(q,count,r[2]+off*r[4]);

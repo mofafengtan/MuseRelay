@@ -1,5 +1,7 @@
 """Render one project or a transactional batch. No transport dependencies."""
 from pathlib import Path
+import os
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import subprocess
 from craft import arrange
@@ -226,7 +228,12 @@ def _render(cfg,folder,stack,dry):
     if parts or cfg.get('backing') or not write_silence(folder/'backing.wav',folder/'lead.wav',length):
         write_wave(folder/'backing.wav',bg)
     wet=voice.copy() if room else voice
-    for ch in ((0,1) if room else ()):
+    # Disjoint output channels and separate RNGs preserve the serial mix.
+    workers=max(1,min(2,os.cpu_count() or 1,int(os.getenv('MUSERELAY_THREADS','2'))))
+    pool=None
+    if workers>1 and length>=SR*2:
+        pool=stack.enter_context(ThreadPoolExecutor(max_workers=workers))
+    def reverb(ch):
         rng=np.random.default_rng(1024+ch)
         ir=rng.normal(size=sec(.55))*np.exp(-np.arange(sec(.55))/sec(.108))
         ir[:sec(.021)]=0
@@ -234,6 +241,11 @@ def _render(cfg,folder,stack,dry):
         wet[:,ch]+=room*signal.oaconvolve(voice[:,ch],ir.astype('f'))[:length]
         lag=sec(60/bpm*.75)
         wet[lag:,ch]+=room*.55*voice[:-lag,ch]
+    if room:
+        if pool:
+            list(pool.map(reverb,(0,1)))
+        else:
+            for ch in (0,1):reverb(ch)
     mix=np.empty_like(wet)
     for pos in range(0,length,131072):
         sl=slice(pos,pos+131072)
@@ -244,13 +256,18 @@ def _render(cfg,folder,stack,dry):
     if peak<1e-6:raise ValueError('输出为静音')
     mix*=min(1.,.865/peak)
     write_wave(folder/'mix.wav',mix)
+    mp3=folder/'mix.mp3'
+    def encode():
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-nostdin','-v','error','-n','-i',str(folder/'mix.wav'),
+                    '-c:a','libmp3lame','-b:a','256k',str(mp3)],check=True)
+    # The encoder reads the finished WAV while SQLite stays on this thread.
+    encoding=pool.submit(encode) if pool else None
     lead_info=measure(voice)
     del voice
     mix_info=measure(mix)
     del mix
-    mp3=folder/'mix.mp3'
-    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-nostdin','-v','error','-n','-i',str(folder/'mix.wav'),
-                    '-c:a','libmp3lame','-b:a','256k',str(mp3)],check=True)
+    if encoding:encoding.result()
+    else:encode()
     decoded=decode(mp3,2)
     if abs(len(decoded)-length)>1:raise ValueError('编码后时长不符')
     if np.max(abs(decoded))>=1:risks.append([0,'mp3_peak_overload'])

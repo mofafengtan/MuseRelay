@@ -63,3 +63,9 @@ C++17。使用 cmake -S native -B build，然后 cmake --build build --config Re
 - `-flto` 会把构建路径嵌入中间对象，导致 `muserelay.exe` 在不同输出目录重编时文件大小不变、SHA256 改变（解码 PCM 输出一致）。因此 `SHA256.txt` 一律由最终暂存二进制现算生成，写 LF 换行（避免 Git Bash `sha256sum -c` 把 `\r` 读进文件名），不要手工照抄旧哈希。其余 3 个原生目标在同一 Zig 0.14.1 下与发布版逐字节一致。
 - `package` 要求工作区干净（临时验证可加 `--allow-dirty`），支持 `--edition full`（默认）、`lite` 或 `both`。`full` 生成 `MuseRelay-<ver>-source.zip` / `win-x64.zip`；`lite` 排除 `FULL_ONLY_FILES`（`study*`、`ensemble*`、`guide_vocal`/`vocal_clone`、`theory*`、`semantic*`）并将 `SKILL.lite.md` 映射为 `SKILL.md`，生成 `MuseRelay-<ver>-lite-source.zip` / `lite-win-x64.zip`。打包前强制核对暂存二进制的 `SHA256.txt`，拒绝音频、私谱、`score.json`、`local-*.txt` 等文件及非法路径，并用 `ZipFile.testzip()` 校验完整性。
 - `sync-install` 支持 `--host antigravity|codex|qoder|dsh|deepseek|deepseek-harness|all`、`--edition lite|full`、`--skill-name`（自定义目录名时同步改写 `SKILL.md` 的 frontmatter `name:`）与 `--python-pointer`（仅在目标目录缺少 `local-python.txt` 时写入，绝不覆盖已有配置）。同步 `lite` 到旧 `full` 目录时，只清理已知的 `FULL_ONLY_FILES`（若指定 `--backup` 会先备份），继续保留目标目录的 `local-*.txt` 及其他额外文件。`verify` 同时报告目录所属 `edition`。
+
+## CPU 并行渲染
+
+Lite 和 Full 的 x86-64 Zig 构建在运行时检查 AVX2、OSXSAVE 与 YMM 状态。支持时 mr_core.dll 在有窗口表的合成路径中每组处理四个双精度帧，尾部和不支持的处理器沿用标量逻辑。保留原有累加顺序及 -ffp-contract=off。可用 native_core.backend()[0].mr_avx2() 检查此构建的运行时选择。
+
+完整渲染长度达到两秒时，默认用两个工作线程分别计算左右混响，随后在主线程做质检时并行编码 MP3。设置环境变量 MUSERELAY_THREADS=1 可关闭这两处并行以减少峰值内存，设为 2 恢复并行。该变量不限制第三方库线程。干声模式不启动此线程池。

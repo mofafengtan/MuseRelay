@@ -63,6 +63,30 @@ class AudioFixture(unittest.TestCase):
         dump(self.score,self.cfg)
         self.plan=self.root/'test.mrp'
 
+    def test_parallel_bounce_matches_serial(self):
+        cfg=dict(self.cfg,lead_db=-3,backing_db=-6,lead=[[.1,62,.2,1],[1.7,66,.4,.8]])
+        results=[]
+        for threads in ('1','2'):
+            folder=self.root/threads
+            with patch.dict(os.environ,MUSERELAY_THREADS=threads,MUSERELAY_CACHE='off'):
+                run(cfg,folder)
+            results.append([(folder/name).read_bytes() for name in
+                            ('lead.wav','mix.wav','mix.mp3','qc.json')])
+        self.assertEqual(*results)
+
+    def test_native_edges_and_tails(self):
+        from native_core import grains
+        dll,_=backend()
+        if not dll:self.skipTest('native backend unavailable')
+        q=np.array([.5,-.25,.875,-.125])
+        for length in range(4,17):
+            rows=np.array([[2.,32.,-1.,4.,.5,-.75,.25]])
+            off=np.arange(length)-2.
+            win=.5+.5*np.cos(np.pi*(off/32))
+            ref=win*(.75*np.interp(-1+off*.5,np.arange(4),q)+
+                     .25*np.interp(4-off*.75,np.arange(4),q))/np.maximum(.45,win)
+            np.testing.assert_array_equal(grains(dll,q,rows,length),ref)
+
     def test_compiler(self):
         meta=compile_song(self.score,self.plan)
         self.assertEqual(meta['sources'],1)
