@@ -101,12 +101,15 @@ def split(x,backend='auto',separator='kim'):
 def run(folder,index):
     sys.path.insert(0,str(provider_dir().resolve()))
     import onnxruntime as ort
-    from inference import root,separate
+    from inference import root,_separate
     if 'DmlExecutionProvider' not in ort.get_available_providers():raise RuntimeError('DML unavailable')
     opt=ort.SessionOptions()
     opt.enable_mem_pattern=False
     opt.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
     opt.intra_op_num_threads=3
+    # Every Kim window is padded to a fixed single-item input. DirectML can
+    # compile a fused graph and the executor still serializes all Run calls.
+    opt.add_free_dimension_override_by_name('batch_size',1)
     opt.enable_profiling=True
     opt.profile_file_prefix=str(folder/'profile')
     opt.log_severity_level=3
@@ -115,7 +118,9 @@ def run(folder,index):
     model.disable_fallback()
     if model.get_providers()[0]!='DmlExecutionProvider':raise RuntimeError('DML initialization failed')
     x=np.load(folder/'input.npy',allow_pickle=False)
-    voice,_=separate(x,model)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        voice,_=_separate(x,model,pool)
     profile=Path(model.end_profiling())
     from collections import Counter
     counts=Counter(e['args']['provider'] for e in json.loads(profile.read_text('utf8'))

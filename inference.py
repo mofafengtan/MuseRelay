@@ -56,6 +56,10 @@ def _performance_cpus():
 def _legacy():
     return os.getenv('MUSERELAY_CPU_PROFILE')=='legacy'
 
+def _compact_kim():
+    # The compact layout cuts peak memory but isn't consistently faster.
+    return os.getenv('MUSERELAY_CPU_PROFILE')=='compact'
+
 def parallel_analysis(frames):
     available=getattr(os,'process_cpu_count',os.cpu_count)() or 1
     return not _legacy() and frames>=20*SR and available>=8
@@ -70,6 +74,11 @@ def session(path,*,cpus=()):
     if opt.enable_cpu_mem_arena:
         # Avoid a second large allocation plan after Kim's first window.
         opt.enable_mem_pattern=False
+        if _compact_kim() and path.name in ('Kim_Vocal_2.onnx','Kim_Vocal_2.cpu-v1.onnx'):
+            # Let the CPU arena recycle freed buffers by size rather than
+            # binding later nodes to large activation slots at graph setup.
+            opt.enable_mem_reuse=False
+            opt.add_free_dimension_override_by_name('batch_size',1)
         if cpus:
             opt.intra_op_num_threads=len(cpus)
             # ORT worker IDs are one-based. The caller runs on cpus[0].
@@ -81,7 +90,11 @@ def separate(x,model=None):
     if model is None:
         cpus=() if _legacy() else _performance_cpus()[:6]
         if len(cpus)<4:cpus=()
-        model=session(root()/'Kim_Vocal_2.onnx',cpus=cpus)
+        path=root()/'Kim_Vocal_2.onnx'
+        if _compact_kim():
+            from setup_models import kim_cpu_model
+            path=kim_cpu_model(path)
+        model=session(path,cpus=cpus)
         if cpus:
             # Only this temporary thread is pinned. Never change host affinity.
             import ctypes as ct

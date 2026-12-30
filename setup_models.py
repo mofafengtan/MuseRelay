@@ -41,10 +41,59 @@ def install(folder,which):
         for name in missing:verify(stage/name)
         for name in missing:(stage/name).rename(folder/name)
 
+KIM_CPU='Kim_Vocal_2.cpu-v1.onnx'
+KIM_CPU_SHA256='86122ef7b870ae8e27f66b8e07ffc97abf28e4a1f2aec827e2500c6e60404dd5'
+
+def kim_cpu_model(source):
+    """Return only a verified layout derived from the original Kim weights."""
+    candidate=source.with_name(KIM_CPU)
+    try:
+        if not candidate.is_file():return source
+        verify(source)
+        with candidate.open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()==KIM_CPU_SHA256:return candidate
+    except (ValueError,OSError):
+        pass
+    return source
+
+def prepare_kim_cpu(folder):
+    """Local, offline graph rewrite. Never change or replace the source."""
+    source=folder/'Kim_Vocal_2.onnx'
+    verify(source)
+    dest=folder/KIM_CPU
+    if dest.exists():
+        if kim_cpu_model(source)==dest:return
+        raise FileExistsError(dest)
+    import onnx
+    model=onnx.load(source,load_external_data=False)
+    graph=model.graph
+    first,act,swap_in,*middle,swap_out,last=graph.node
+    # A 1x1 convolution and ReLU act independently at each spatial point.
+    # Swap the spatial axes on four channels instead of on 48 channels.
+    first.input[0]=swap_in.output[0]
+    swap_in.input[0]=graph.input[0].name
+    act.output[0]='tr_before'
+    middle[0].input[0]='tr_before'
+    last.input[0]=swap_out.input[0]
+    last.output[0]='tr_after'
+    swap_out.input[0]='tr_after'
+    swap_out.output[0]=graph.output[0].name
+    del graph.node[:]
+    graph.node.extend([swap_in,first,act,*middle,last,swap_out])
+    onnx.checker.check_model(model)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        stage=Path(tmp)/KIM_CPU
+        onnx.save(model,stage)
+        with stage.open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()!=KIM_CPU_SHA256:
+                raise ValueError('Unexpected Kim layout, keep original model')
+        os.link(stage,dest)
+
 if __name__=='__main__':
     from inference import root
     parser=argparse.ArgumentParser()
-    parser.add_argument('models',nargs='+',choices=['speech','separation'])
+    parser.add_argument('models',nargs='+',choices=['speech','separation','kim-cpu'])
     for option in parser.parse_args().models:
-        install(root(),option)
+        if option=='kim-cpu':prepare_kim_cpu(root())
+        else:install(root(),option)
         print(option,'verified')

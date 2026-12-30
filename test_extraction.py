@@ -212,3 +212,88 @@ class CPUInference(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as pool,self.assertRaisesRegex(RuntimeError,'model failed'):
             inference._separate(np.zeros((128,2),'f'),model,pool)
         model.run.assert_called_once()
+
+    def test_kim_layout_validation(self):
+        import hashlib,setup_models as setup
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/'Kim_Vocal_2.onnx'
+            dst=Path(tmp)/setup.KIM_CPU
+            src.write_bytes(b'original')
+            with patch.dict(setup.HASHES,{src.name:hashlib.sha256(b'original').hexdigest()}),patch.object(
+                    setup,'KIM_CPU_SHA256',hashlib.sha256(b'optimized').hexdigest()):
+                self.assertEqual(setup.kim_cpu_model(src),src)
+                dst.write_bytes(b'optimized')
+                self.assertEqual(setup.kim_cpu_model(src),dst)
+                setup.prepare_kim_cpu(src.parent)
+                dst.write_bytes(b'other')
+                self.assertEqual(setup.kim_cpu_model(src),src)
+                with self.assertRaises(FileExistsError):setup.prepare_kim_cpu(src.parent)
+                self.assertEqual(dst.read_bytes(),b'other')
+                dst.write_bytes(b'optimized')
+                src.write_bytes(b'new weights')
+                self.assertEqual(setup.kim_cpu_model(src),src)
+
+    def test_kim_only_session_options(self):
+        import inference,os,setup_models
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,MUSERELAY_CPU_PROFILE='compact'):
+            for name in ('Kim_Vocal_2.onnx',setup_models.KIM_CPU,'encoder.onnx'):
+                path=Path(tmp)/name
+                path.touch()
+                ort=MagicMock()
+                with patch.dict(sys.modules,onnxruntime=ort):
+                    inference.session(path)
+                    opt=ort.SessionOptions.return_value
+                    if name=='encoder.onnx':
+                        opt.add_free_dimension_override_by_name.assert_not_called()
+                    else:
+                        self.assertFalse(opt.enable_mem_reuse)
+                        opt.add_free_dimension_override_by_name.assert_called_once_with('batch_size',1)
+            os.environ['MUSERELAY_CPU_PROFILE']='legacy'
+            with patch('setup_models.kim_cpu_model',side_effect=AssertionError),patch(
+                    'inference.session') as session,patch('inference._separate'):
+                inference.separate(None)
+                self.assertEqual(session.call_args.args[0].name,'Kim_Vocal_2.onnx')
+
+    def test_dml_fixed_shape_and_pipeline(self):
+        import json,gpu_backend as gpu
+        from unittest.mock import MagicMock
+        ort=MagicMock()
+        ort.__version__='test'
+        ort.get_available_providers.return_value=['DmlExecutionProvider']
+        model=ort.InferenceSession.return_value
+        model.get_providers.return_value=['DmlExecutionProvider']
+        x=np.zeros((32,2),'f')
+        def infer(audio,session,pool):
+            self.assertIs(session,model)
+            np.testing.assert_array_equal(audio,x)
+            return pool.submit(lambda:(x,x)).result()
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(sys.modules,onnxruntime=ort),patch.object(
+                sys,'path',sys.path.copy()),patch('inference._separate',side_effect=infer):
+            p=Path(tmp)
+            np.save(p/'input.npy',x)
+            log=p/'log.json'
+            model.end_profiling.return_value=str(log)
+            log.write_text(json.dumps([dict(cat='Node',args=dict(provider='DmlExecutionProvider'))]))
+            gpu.run(p,0)
+            ort.SessionOptions.return_value.add_free_dimension_override_by_name.assert_called_once_with('batch_size',1)
+            model.disable_fallback.assert_called_once()
+            self.assertEqual(json.loads((p/'stats.json').read_text())['nodes'],{'DmlExecutionProvider':1})
+            log.write_text('[]')
+            with self.assertRaisesRegex(RuntimeError,'no DML nodes'):gpu.run(p,0)
+
+    def test_default_cpu_preserves_pre_compact_settings(self):
+        from unittest.mock import MagicMock
+        import os,inference
+        ort=MagicMock()
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(sys.modules,onnxruntime=ort),patch.dict(
+                os.environ,MUSERELAY_CPU_PROFILE='auto'),patch(
+                'setup_models.kim_cpu_model',side_effect=AssertionError),patch(
+                'inference.root',return_value=Path(tmp)),patch(
+                'inference._performance_cpus',return_value=()),patch('inference._separate'):
+            (Path(tmp)/'Kim_Vocal_2.onnx').touch()
+            inference.separate(None)
+            opt=ort.SessionOptions.return_value
+            opt.add_free_dimension_override_by_name.assert_not_called()
+            self.assertTrue(opt.enable_cpu_mem_arena)
+            self.assertFalse(opt.enable_mem_pattern)
