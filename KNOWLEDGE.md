@@ -42,3 +42,4 @@ general 来自工程内的通用规则，guide 始终只查这部分。personal 
 默认模型目录为 LOCALAPPDATA/MuseRelay/models/bge-zh-75c43b0，可用 MUSERELAY_BGE 指向独立目录。使用 numpy、tokenizers、onnxruntime 和 Xenova/bge-small-zh-v1.5 版本 75c43b069aac4d136ba6bc1122f995fedcfd2781 的 tokenizer.json、onnx/model_quantized.onnx（保存为 model.onnx）。单句推理只用 CPU。
 
 重建公共索引时，在独立空目录用脚本绝对路径运行 python semantic_index.py export。仅将公共 texts.json 和 semantic_cuda.py 放到 CUDA 工作目录，使用 BAAI/bge-small-zh-v1.5 版本 7999e1d3359715c523056ef9478215996d62a620 的 config.json、model.safetensors、tokenizer.json 及 torch、transformers、tokenizers、numpy，执行 python semantic_cuda.py。将 vectors.npy 取回原导出目录，运行 python semantic_index.py install。请勿传输个人库。
+乐理卡片取自 [ai-music-theory](https://github.com/music-comp/ai-music-theory/tree/355893cfe84a764e2994696218471e5008922804) 的 CC0 概念库。使用 build_theory.py 和上述固定版本源码 ZIP 可重建 theory.json.gz。
